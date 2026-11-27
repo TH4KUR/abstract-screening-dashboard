@@ -1,0 +1,38 @@
+:root {
+  /* Retained directly from reference repository visual design language */
+  --primary: #1f7e8c;
+  --primary-light: #32b8c6;
+  --primary-soft: #f0f8fa;
+  --background: #f5f5f5;
+  --surface: #ffffff;
+  --text: #134252;
+  --text-muted: #4a5f6b;
+  --border: #cfd8dc;
+  --success: #2ecc71;
+  --success-bg: #d4edda;
+  --success-text: #155724;
+  --success-border: #c3e6cb;
+  --error: #c0392b;
+  --error-bg: #f8d7da;
+  --error-text: #721c24;
+  --error-border: #f5c6cb;
+  --warning: #f39c12;
+  --warning-bg: #fff3cd;
+  --warning-text: #6e4e02;
+  --warning-border: #ffeaa7;
+  --info-bg: #d1ecf1;
+  --info-text: #0c5460;
+  --info-border: #bee5eb;
+
+  --page-pad-x: clamp(12px, 2.2vw, 22px);
+  --card-pad: clamp(14px, 2vw, 20px);
+  --modal-pad: clamp(16px, 2.5vw, 22px);
+
+  --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.08);
+  --shadow-modal: 0 12px 32px rgba(19, 66, 82, 0.18);
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-pill: 9999px;
+}
+

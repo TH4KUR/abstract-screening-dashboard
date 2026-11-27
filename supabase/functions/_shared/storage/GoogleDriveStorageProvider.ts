@@ -1,0 +1,133 @@
+import { GoogleDriveClient } from '../drive/GoogleDriveClient.ts';
+import { formatRoundMasterFolder, sanitizeStorageSegment } from '../filename.ts';
+import { StorageNodeRecord, StorageProvider, UploadedObjectResult } from './StorageProvider.ts';
+
+export class GoogleDriveStorageProvider implements StorageProvider {
+  private node: StorageNodeRecord;
+  private client: GoogleDriveClient;
+  private rootFolderId: string;
+
+  constructor(node: StorageNodeRecord) {
+    const keyUpper = node.node_key.toUpperCase();
+    const refreshToken = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_REFRESH_TOKEN`);
+    const envFolderId = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_FOLDER_ID`);
+
+    if (!refreshToken) {
+      throw new Error(`Missing Drive secret STORAGE_${keyUpper}_DRIVE_REFRESH_TOKEN`);
+    }
+
+    this.node = node;
+    this.client = new GoogleDriveClient(refreshToken);
+    this.rootFolderId =
+      envFolderId && envFolderId.trim().length > 0 ? envFolderId.trim() : node.bucket_or_folder_id;
+
+    if (!this.rootFolderId || this.rootFolderId.startsWith('CONFIGURE_')) {
+      throw new Error(`Storage node ${node.node_key} does not have a valid Drive folder ID configured`);
+    }
+  }
+
+  private async resolveEventRoundFolder(
+    submissionRound: string,
+    eventFolderName: string,
+  ): Promise<string> {
+    const roundMaster = formatRoundMasterFolder(submissionRound);
+    const roundFolderId = await this.client.ensureSubfolder(this.rootFolderId, roundMaster);
+    const safeEventName = sanitizeStorageSegment(eventFolderName, 'Event');
+    return await this.client.ensureSubfolder(roundFolderId, safeEventName);
+  }
+
+  async uploadBlindDocument(params: {
+    eventSlug: string;
+    eventFolderName?: string;
+    submissionRound: string;
+    blindFilename: string;
+    mimeType: string;
+    bytes: Uint8Array;
+  }): Promise<UploadedObjectResult> {
+    const eventFolderId = await this.resolveEventRoundFolder(
+      params.submissionRound,
+      params.eventFolderName ?? params.eventSlug,
+    );
+
+    const uploaded = await this.client.uploadFile(
+      eventFolderId,
+      params.blindFilename,
+      params.mimeType,
+      params.bytes,
+    );
+
+    await this.client.setAnyoneReaderPermission(uploaded.id);
+
+    return {
+      objectPathOrFileId: uploaded.id,
+      bucketOrFolderId: eventFolderId,
+      previewUrl: `https://drive.google.com/file/d/${uploaded.id}/preview`,
+      sizeBytes: uploaded.size || params.bytes.length,
+    };
+  }
+
+  async prepareAssetFolder(params: {
+    eventSlug: string;
+    eventFolderName?: string;
+    submissionRound: string;
+    assetFolderName: string;
+  }): Promise<string> {
+    const eventFolderId = await this.resolveEventRoundFolder(
+      params.submissionRound,
+      params.eventFolderName ?? params.eventSlug,
+    );
+    const mediaParentId = await this.client.ensureSubfolder(eventFolderId, 'extracted_media');
+    return await this.client.ensureSubfolder(mediaParentId, params.assetFolderName);
+  }
+
+  async uploadSupportingAsset(params: {
+    eventSlug: string;
+    eventFolderName?: string;
+    submissionRound: string;
+    assetFolderName: string;
+    preparedFolderId?: string;
+    filename: string;
+    mimeType: string;
+    bytes: Uint8Array;
+  }): Promise<{ fileId: string; viewUrl: string }> {
+    const subFolderId =
+      params.preparedFolderId ?? (await this.prepareAssetFolder(params));
+
+    const uploaded = await this.client.uploadFile(
+      subFolderId,
+      params.filename,
+      params.mimeType,
+      params.bytes,
+    );
+    await this.client.setAnyoneReaderPermission(uploaded.id);
+
+    return {
+      fileId: uploaded.id,
+      viewUrl: `https://drive.google.com/uc?export=view&id=${uploaded.id}`,
+    };
+  }
+
+  async convertLegacyDocToDocx(bytes: Uint8Array, tempName: string): Promise<Uint8Array> {
+    return await this.client.convertLegacyDocToDocxBytes(this.rootFolderId, tempName, bytes);
+  }
+
+  async deleteObject(objectPathOrFileId: string): Promise<void> {
+    await this.client.deleteFile(objectPathOrFileId);
+  }
+
+  async checkHealthAndUsage(): Promise<{ healthy: boolean; reportedUsedBytes?: number; error?: string }> {
+    try {
+      const quota = await this.client.getAboutQuota();
+      return {
+        healthy: true,
+        reportedUsedBytes: quota.usageInDrive || quota.usage,
+      };
+    } catch (err) {
+      return {
+        healthy: false,
+        error: err instanceof Error ? err.message : 'Drive health check failed',
+      };
+    }
+  }
+}
+

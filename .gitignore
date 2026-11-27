@@ -1,0 +1,45 @@
+# Dependencies & caches
+node_modules/
+.vite/
+.vitest/
+coverage/
+
+# Build & TypeScript incremental state
+dist/
+*.tsbuildinfo
+
+# Environment & secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+*.local
+*.pem
+*.key
+*.p12
+secrets.*
+
+# Hosting & Supabase local state
+.vercel/
+.netlify/
+.wrangler/
+supabase/.temp/
+supabase/.branches/
+supabase/logs/
+
+# Test & audit artifacts
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+*.log
+npm-debug.log*
+yarn-error.log*
+
+# OS & editor clutter (keep shared Deno path config)
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+.vscode/*
+!.vscode/settings.json

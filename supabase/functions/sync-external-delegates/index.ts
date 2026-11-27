@@ -1,0 +1,416 @@
+import { createClient, SupabaseClient } from 'npm:@supabase/supabase-js@2.49.1';
+import { HttpError, requireAuthorisedProfile } from '../_shared/auth.ts';
+import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
+import { SyncDelegateRowInput, syncDelegatesBatch } from '../_shared/delegateSync.ts';
+
+const IDENTIFIER_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
+const SECRET_ENV_REGEX = /^[A-Z][A-Z0-9_]{2,63}$/;
+
+const BLOCKED_SAME_DB_TABLES = new Set([
+  'storage_nodes',
+  'storage_config',
+  'storage_routing_logs',
+  'storage_alerts',
+  'audit_logs',
+  'evaluations',
+  'evaluation_scores',
+  'submissions',
+  'submission_files',
+  'external_delegate_sources',
+  'ranking_judge_exclusions',
+]);
+
+interface SourceConfigRecord {
+  id: string;
+  source_name: string;
+  connection_mode: 'same_db_table' | 'external_supabase';
+  external_supabase_url: string | null;
+  secret_env_key: string;
+  source_table: string;
+  col_full_name: string;
+  col_email: string;
+  col_events: string | null;
+  col_phone: string | null;
+  col_college: string | null;
+  col_department: string | null;
+  filter_column: string | null;
+  filter_value: string | null;
+  default_event_id: string | null;
+  sync_mode: 'append_update' | 'synchronise';
+  last_synced_at: string | null;
+  last_sync_summary: Record<string, unknown> | null;
+}
+
+type ActionPayload =
+  | { action: 'list_sources' }
+  | {
+      action: 'save_source';
+      id?: string;
+      source_name: string;
+      connection_mode: 'same_db_table' | 'external_supabase';
+      external_supabase_url?: string | null;
+      secret_env_key?: string;
+      source_table: string;
+      col_full_name: string;
+      col_email: string;
+      col_events?: string | null;
+      col_phone?: string | null;
+      col_college?: string | null;
+      col_department?: string | null;
+      filter_column?: string | null;
+      filter_value?: string | null;
+      default_event_id?: string | null;
+      sync_mode: 'append_update' | 'synchronise';
+    }
+  | { action: 'delete_source'; source_id: string }
+  | { action: 'preview_source'; source_id: string }
+  | { action: 'sync_source'; source_id: string };
+
+function assertSafeIdentifier(raw: string | null | undefined, label: string, required = true): string | null {
+  const val = (raw ?? '').trim();
+  if (!val) {
+    if (required) throw new HttpError(`Missing ${label}`, 400, 'INVALID_IDENTIFIER');
+    return null;
+  }
+  if (!IDENTIFIER_REGEX.test(val)) {
+    throw new HttpError(
+      `Invalid SQL identifier for ${label}: use letters, numbers, and underscores only.`,
+      400,
+      'INVALID_IDENTIFIER',
+    );
+  }
+  return val;
+}
+
+function validateExternalSupabaseUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new HttpError('Invalid external Supabase URL', 400, 'INVALID_URL');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new HttpError('External Supabase URL must use https://', 400, 'INVALID_URL');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host.startsWith('10.') ||
+    host.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) ||
+    host === '169.254.169.254' ||
+    host.endsWith('.internal')
+  ) {
+    throw new HttpError('Blocked non-public external host URL', 400, 'SSRF_BLOCKED');
+  }
+  return `${parsed.origin}`;
+}
+
+async function fetchMappedRowsFromSource(
+  adminClient: SupabaseClient,
+  src: SourceConfigRecord,
+): Promise<{ mappedRows: SyncDelegateRowInput[]; rawCount: number }> {
+  const tableName = assertSafeIdentifier(src.source_table, 'source_table')!;
+  const colName = assertSafeIdentifier(src.col_full_name, 'col_full_name')!;
+  const colEmail = assertSafeIdentifier(src.col_email, 'col_email')!;
+  const colEvents = assertSafeIdentifier(src.col_events, 'col_events', false);
+  const colPhone = assertSafeIdentifier(src.col_phone, 'col_phone', false);
+  const colCollege = assertSafeIdentifier(src.col_college, 'col_college', false);
+  const colDept = assertSafeIdentifier(src.col_department, 'col_department', false);
+  const filterCol = assertSafeIdentifier(src.filter_column, 'filter_column', false);
+
+  let defaultEventName: string | null = null;
+  if (src.default_event_id) {
+    const { data: ev } = await adminClient
+      .from('events')
+      .select('id, name, slug')
+      .eq('id', src.default_event_id)
+      .maybeSingle();
+    if (!ev) {
+      throw new HttpError('Configured fallback default event no longer exists', 400, 'EVENT_NOT_FOUND');
+    }
+    defaultEventName = ev.name;
+  }
+
+  if (!colEvents && !defaultEventName) {
+    throw new HttpError(
+      'Specify either an Events column mapping or select a fallback Default Event.',
+      400,
+      'EVENTS_MAPPING_REQUIRED',
+    );
+  }
+
+  let sourceClient: SupabaseClient;
+  if (src.connection_mode === 'same_db_table') {
+    if (BLOCKED_SAME_DB_TABLES.has(tableName.toLowerCase())) {
+      throw new HttpError(
+        `Table "${tableName}" cannot be used as a delegate import source.`,
+        403,
+        'TABLE_FORBIDDEN',
+      );
+    }
+    sourceClient = adminClient;
+  } else {
+    if (!src.external_supabase_url) {
+      throw new HttpError('External Supabase URL is missing', 400, 'INVALID_URL');
+    }
+    const safeUrl = validateExternalSupabaseUrl(src.external_supabase_url);
+    if (!SECRET_ENV_REGEX.test(src.secret_env_key)) {
+      throw new HttpError('Invalid Edge Function secret env key format', 400, 'INVALID_SECRET_KEY');
+    }
+    const extKey = Deno.env.get(src.secret_env_key);
+    if (!extKey) {
+      throw new HttpError(
+        `Missing Supabase Edge Function secret "${src.secret_env_key}". Set it with: supabase secrets set ${src.secret_env_key}="YOUR_SERVICE_ROLE_KEY"`,
+        400,
+        'SECRET_NOT_CONFIGURED',
+      );
+    }
+    sourceClient = createClient(safeUrl, extKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+  }
+
+  const selectCols = Array.from(
+    new Set([colEmail, colName, colEvents, colPhone, colCollege, colDept].filter(Boolean) as string[]),
+  ).join(', ');
+
+  let query = sourceClient.from(tableName).select(selectCols).limit(5000);
+  if (filterCol && src.filter_value !== null && src.filter_value !== undefined && src.filter_value !== '') {
+    query = query.eq(filterCol, src.filter_value);
+  }
+
+  const { data: rawRows, error: fetchErr } = await query;
+  if (fetchErr) {
+    console.error('[sync-external-delegates] source query failed:', fetchErr.message);
+    throw new HttpError(`Source table read failed: ${fetchErr.message}`, 400, 'SOURCE_QUERY_ERROR');
+  }
+
+  const mappedRows: SyncDelegateRowInput[] = [];
+  for (const r of (rawRows ?? []) as Array<Record<string, unknown>>) {
+    const email = String(r[colEmail] ?? '').trim().toLowerCase();
+    const fullName = String(r[colName] ?? '').trim();
+
+    let eventNames: string[] = [];
+    if (colEvents && r[colEvents] !== undefined && r[colEvents] !== null) {
+      const rawEvVal = r[colEvents];
+      if (Array.isArray(rawEvVal)) {
+        eventNames = rawEvVal.map((v) => String(v).trim()).filter(Boolean);
+      } else {
+        eventNames = String(rawEvVal)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+    }
+    if (eventNames.length === 0 && defaultEventName) {
+      eventNames = [defaultEventName];
+    }
+
+    mappedRows.push({
+      fullName,
+      email,
+      eventNames,
+      phone: colPhone && r[colPhone] != null ? String(r[colPhone]).trim() : undefined,
+      college: colCollege && r[colCollege] != null ? String(r[colCollege]).trim() : undefined,
+      department: colDept && r[colDept] != null ? String(r[colDept]).trim() : undefined,
+    });
+  }
+
+  return { mappedRows, rawCount: (rawRows ?? []).length };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') {
+    return new Response('ok', { headers: getCorsHeaders(req) });
+  }
+
+  try {
+    const { adminClient, profile } = await requireAuthorisedProfile(req);
+    if (!profile.is_platform_admin) {
+      throw new HttpError('Forbidden: Platform administrator required', 403, 'FORBIDDEN');
+    }
+
+    const body = (await req.json()) as ActionPayload;
+
+    switch (body.action) {
+      case 'list_sources': {
+        const { data: sources, error } = await adminClient
+          .from('external_delegate_sources')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (error) throw new Error(error.message);
+
+        const secretReadiness: Record<string, boolean> = {};
+        for (const s of (sources ?? []) as SourceConfigRecord[]) {
+          secretReadiness[s.id] =
+            s.connection_mode === 'same_db_table' ? true : Boolean(Deno.env.get(s.secret_env_key));
+        }
+
+        return jsonResponse({ sources: sources ?? [], secretReadiness }, 200, req);
+      }
+
+      case 'save_source': {
+        const sourceName = (body.source_name ?? '').trim();
+        if (!sourceName) throw new HttpError('Source name is required', 400, 'INVALID_INPUT');
+
+        const sourceTable = assertSafeIdentifier(body.source_table, 'source_table')!;
+        if (body.connection_mode === 'same_db_table' && BLOCKED_SAME_DB_TABLES.has(sourceTable.toLowerCase())) {
+          throw new HttpError(
+            `Table "${sourceTable}" is blocked for direct import mapping.`,
+            403,
+            'TABLE_FORBIDDEN',
+          );
+        }
+
+        const extUrl =
+          body.connection_mode === 'external_supabase'
+            ? validateExternalSupabaseUrl(body.external_supabase_url ?? '')
+            : null;
+
+        const secretKey =
+          (body.secret_env_key ?? 'EXTERNAL_DELEGATES_SUPABASE_SERVICE_KEY').trim().toUpperCase();
+        if (body.connection_mode === 'external_supabase' && !SECRET_ENV_REGEX.test(secretKey)) {
+          throw new HttpError(
+            'Secret env key must match ^[A-Z][A-Z0-9_]{2,63}$ (e.g., EXTERNAL_DELEGATES_KEY)',
+            400,
+            'INVALID_SECRET_KEY',
+          );
+        }
+
+        const payload = {
+          source_name: sourceName,
+          connection_mode: body.connection_mode,
+          external_supabase_url: extUrl,
+          secret_env_key: secretKey,
+          source_table: sourceTable,
+          col_full_name: assertSafeIdentifier(body.col_full_name, 'col_full_name')!,
+          col_email: assertSafeIdentifier(body.col_email, 'col_email')!,
+          col_events: assertSafeIdentifier(body.col_events, 'col_events', false),
+          col_phone: assertSafeIdentifier(body.col_phone, 'col_phone', false),
+          col_college: assertSafeIdentifier(body.col_college, 'col_college', false),
+          col_department: assertSafeIdentifier(body.col_department, 'col_department', false),
+          filter_column: assertSafeIdentifier(body.filter_column, 'filter_column', false),
+          filter_value: body.filter_value?.trim() || null,
+          default_event_id: body.default_event_id?.trim() || null,
+          sync_mode: body.sync_mode ?? 'append_update',
+          created_by: profile.id,
+        };
+
+        if (body.id) {
+          const { data: updated, error } = await adminClient
+            .from('external_delegate_sources')
+            .update(payload)
+            .eq('id', body.id)
+            .select('*')
+            .single();
+          if (error) throw new Error(error.message);
+          return jsonResponse({ success: true, source: updated }, 200, req);
+        }
+
+        const { data: created, error } = await adminClient
+          .from('external_delegate_sources')
+          .insert(payload)
+          .select('*')
+          .single();
+        if (error) throw new Error(error.message);
+        return jsonResponse({ success: true, source: created }, 200, req);
+      }
+
+      case 'delete_source': {
+        const { error } = await adminClient
+          .from('external_delegate_sources')
+          .delete()
+          .eq('id', body.source_id);
+        if (error) throw new Error(error.message);
+        return jsonResponse({ success: true }, 200, req);
+      }
+
+      case 'preview_source': {
+        const { data: src, error } = await adminClient
+          .from('external_delegate_sources')
+          .select('*')
+          .eq('id', body.source_id)
+          .maybeSingle();
+        if (error || !src) throw new HttpError('Source configuration not found', 404, 'NOT_FOUND');
+
+        const { mappedRows, rawCount } = await fetchMappedRowsFromSource(
+          adminClient,
+          src as SourceConfigRecord,
+        );
+        return jsonResponse(
+          {
+            success: true,
+            rawCount,
+            sampleRows: mappedRows.slice(0, 15),
+          },
+          200,
+          req,
+        );
+      }
+
+      case 'sync_source': {
+        const { data: src, error } = await adminClient
+          .from('external_delegate_sources')
+          .select('*')
+          .eq('id', body.source_id)
+          .maybeSingle();
+        if (error || !src) throw new HttpError('Source configuration not found', 404, 'NOT_FOUND');
+
+        const typedSrc = src as SourceConfigRecord;
+        const { mappedRows } = await fetchMappedRowsFromSource(adminClient, typedSrc);
+
+        const syncEventIds = typedSrc.default_event_id ? [typedSrc.default_event_id] : undefined;
+        const result = await syncDelegatesBatch({
+          adminClient,
+          actorProfileId: profile.id,
+          mode: typedSrc.sync_mode,
+          syncEventIds,
+          rows: mappedRows,
+          auditAction: `sync_external_delegates_${typedSrc.sync_mode}`,
+          extraMetadata: {
+            source_id: typedSrc.id,
+            source_name: typedSrc.source_name,
+            connection_mode: typedSrc.connection_mode,
+            source_table: typedSrc.source_table,
+          },
+        });
+
+        await adminClient
+          .from('external_delegate_sources')
+          .update({
+            last_synced_at: new Date().toISOString(),
+            last_sync_summary: {
+              profilesUpserted: result.profilesUpserted,
+              registrationsActivated: result.registrationsActivated,
+              registrationsRemoved: result.registrationsRemoved,
+              invalidCount: result.invalidRows.length,
+            },
+          })
+          .eq('id', typedSrc.id);
+
+        return jsonResponse(
+          {
+            success: true,
+            mode: typedSrc.sync_mode,
+            ...result,
+          },
+          200,
+          req,
+        );
+      }
+
+      default:
+        throw new HttpError('Unsupported action', 400, 'UNSUPPORTED_ACTION');
+    }
+  } catch (err) {
+    if (err instanceof HttpError) {
+      return errorResponse(err.message, err.status, err.code, req);
+    }
+    console.error('[sync-external-delegates] internal error:', err);
+    return errorResponse('External delegate sync failed', 500, 'INTERNAL_ERROR', req);
+  }
+});
+

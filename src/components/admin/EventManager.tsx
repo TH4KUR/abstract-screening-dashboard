@@ -1,0 +1,720 @@
+import React, { useEffect, useState } from 'react';
+import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
+import { useEventContext } from '../../hooks/useEventContext';
+import {
+  fetchActiveRubric,
+  publishNewRubricVersion,
+  upsertEvent,
+} from '../../services/eventService';
+import {
+  CriterionType,
+  EventRecord,
+  EventRoundMode,
+  EventStatus,
+  JudgingCriterion,
+  PreviewMode,
+  SubmissionRound,
+  SubmissionType,
+} from '../../types/domain';
+import { StatusBadge } from '../common/StatusBadge';
+
+interface DraftCriterion {
+  name: string;
+  description: string;
+  criterion_type: CriterionType;
+  min_score: number;
+  max_score: number;
+  weight: number;
+  is_mandatory: boolean;
+  comment_required: boolean;
+}
+
+const DEFAULT_CRITERIA: DraftCriterion[] = [
+  {
+    name: 'Relevance and significance',
+    description: '',
+    criterion_type: 'numeric_scale',
+    min_score: 1,
+    max_score: 10,
+    weight: 1,
+    is_mandatory: true,
+    comment_required: false,
+  },
+  {
+    name: 'Scientific content and accuracy',
+    description: '',
+    criterion_type: 'numeric_scale',
+    min_score: 1,
+    max_score: 10,
+    weight: 1,
+    is_mandatory: true,
+    comment_required: false,
+  },
+];
+
+export function EventManager() {
+  const { events, refreshEvents } = useEventContext();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [slug, setSlug] = useState('');
+  const [description, setDescription] = useState('');
+  const [roundMode, setRoundMode] = useState<EventRoundMode>('single_round');
+  const [submissionType, setSubmissionType] = useState<SubmissionType>('document');
+  const [previewMode, setPreviewMode] = useState<PreviewMode>('drive_preview');
+  const [exposeInChronicles, setExposeInChronicles] = useState(false);
+  const [requiresTitle, setRequiresTitle] = useState(true);
+  const [requiresDepartment, setRequiresDepartment] = useState(true);
+  const [maxMb, setMaxMb] = useState(5);
+  const [deadline, setDeadline] = useState('');
+  const [finalsSubmissionType, setFinalsSubmissionType] = useState<SubmissionType>('document');
+  const [finalsDeadline, setFinalsDeadline] = useState('');
+  const [finalsOpen, setFinalsOpen] = useState(false);
+  const [status, setStatus] = useState<EventStatus>('active');
+  const [allowReeval, setAllowReeval] = useState(true);
+  const [allowCrossJudge, setAllowCrossJudge] = useState(false);
+
+  // Rubric management
+  const [rubricEventId, setRubricEventId] = useState<string>('');
+  const [rubricRound, setRubricRound] = useState<SubmissionRound>('prelims');
+  const [rubricTitle, setRubricTitle] = useState('Evaluation Rubric');
+  const [criteria, setCriteria] = useState<DraftCriterion[]>(DEFAULT_CRITERIA);
+  const [msg, setMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!rubricEventId && events.length > 0) {
+      setRubricEventId(events[0].id);
+    }
+  }, [events, rubricEventId]);
+
+  useEffect(() => {
+    if (!rubricEventId) return;
+    fetchActiveRubric(rubricEventId, rubricRound)
+      .then((rv) => {
+        if (rv) {
+          setRubricTitle(rv.title);
+          setCriteria(
+            (rv.judging_criteria ?? []).map((c: JudgingCriterion) => ({
+              name: c.name,
+              description: c.description ?? '',
+              criterion_type: c.criterion_type,
+              min_score: Number(c.min_score),
+              max_score: Number(c.max_score),
+              weight: Number(c.weight),
+              is_mandatory: c.is_mandatory,
+              comment_required: c.comment_required,
+            })),
+          );
+        } else {
+          setRubricTitle(`Rubric (${rubricRound})`);
+          setCriteria(DEFAULT_CRITERIA);
+        }
+      })
+      .catch(() => undefined);
+  }, [rubricEventId, rubricRound]);
+
+  const loadEventForEdit = (ev: EventRecord) => {
+    setEditingId(ev.id);
+    setName(ev.name);
+    setSlug(ev.slug);
+    setDescription(ev.description ?? '');
+    setRoundMode(ev.round_mode);
+    setSubmissionType(ev.submission_type);
+    setPreviewMode(ev.preview_mode);
+    setExposeInChronicles(Boolean(ev.expose_in_chronicles));
+    setRequiresTitle(ev.requires_abstract_title);
+    setRequiresDepartment(ev.requires_department !== false);
+    setMaxMb(Math.round((ev.max_file_size_bytes / (1024 * 1024)) * 100) / 100);
+    setDeadline(ev.submission_deadline.slice(0, 16));
+    setFinalsSubmissionType(ev.finals_submission_type);
+    setFinalsDeadline(ev.finals_deadline ? ev.finals_deadline.slice(0, 16) : '');
+    setFinalsOpen(ev.finals_submission_open);
+    setStatus(ev.status);
+    setAllowReeval(ev.allow_reevaluation);
+    setAllowCrossJudge(ev.allow_cross_judge_scores);
+  };
+
+  const resetForm = () => {
+    setEditingId(null);
+    setName('');
+    setSlug('');
+    setDescription('');
+    setRoundMode('single_round');
+    setSubmissionType('document');
+    setPreviewMode('drive_preview');
+    setExposeInChronicles(false);
+    setRequiresTitle(true);
+    setRequiresDepartment(true);
+    setMaxMb(5);
+    setDeadline('');
+    setFinalsSubmissionType('document');
+    setFinalsDeadline('');
+    setFinalsOpen(false);
+    setStatus('active');
+    setAllowReeval(true);
+    setAllowCrossJudge(false);
+  };
+
+  const handleSaveEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setMsg(null);
+    try {
+      const generatedSlug =
+        slug.trim() ||
+        name
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '');
+
+      await upsertEvent({
+        ...(editingId ? { id: editingId } : {}),
+        name: name.trim(),
+        slug: generatedSlug,
+        description: description.trim() || null,
+        round_mode: roundMode,
+        submission_type: submissionType,
+        preview_mode: previewMode,
+        expose_in_chronicles: exposeInChronicles,
+        requires_abstract_title: requiresTitle,
+        requires_department: requiresDepartment,
+        max_file_size_bytes: Math.round(maxMb * 1024 * 1024),
+        submission_deadline: new Date(deadline).toISOString(),
+        finals_submission_type: finalsSubmissionType,
+        finals_deadline: finalsDeadline ? new Date(finalsDeadline).toISOString() : null,
+        finals_submission_open: finalsOpen,
+        status,
+        allow_reevaluation: allowReeval,
+        allow_cross_judge_scores: allowCrossJudge,
+      });
+
+      await refreshEvents();
+      setMsg({ text: editingId ? 'Event updated.' : 'Event created.', type: 'success' });
+      resetForm();
+    } catch (err) {
+      setMsg({ text: err instanceof Error ? err.message : 'Failed saving event', type: 'error' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const moveCriterion = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= criteria.length) return;
+    const copy = [...criteria];
+    const [item] = copy.splice(idx, 1);
+    copy.splice(target, 0, item);
+    setCriteria(copy);
+  };
+
+  const handlePublishRubric = async () => {
+    if (!rubricEventId) return;
+    setSaving(true);
+    setMsg(null);
+    try {
+      await publishNewRubricVersion({
+        eventId: rubricEventId,
+        submissionRound: rubricRound,
+        title: rubricTitle.trim() || 'Rubric',
+        criteria: criteria.map((c, idx) => ({ ...c, sort_order: idx })),
+      });
+      setMsg({
+        text: 'Published new active rubric version (historical evaluations remain safely linked to previous versions).',
+        type: 'success',
+      });
+    } catch (err) {
+      setMsg({ text: err instanceof Error ? err.message : 'Failed publishing rubric', type: 'error' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+      {msg && <div className={`alert ${msg.type}`}>{msg.text}</div>}
+
+      {/* Events List */}
+      <div className="card">
+        <div className="section-header">
+          <h2 style={{ fontSize: '17px' }}>Configured Events ({events.length})</h2>
+          {editingId && (
+            <button type="button" className="btn btn-sm" onClick={resetForm}>
+              + Create New Event
+            </button>
+          )}
+        </div>
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Event</th>
+                <th>Rounds</th>
+                <th>Type / Preview</th>
+                <th>Kakatiya Chronicles</th>
+                <th>Deadline</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {events.map((ev) => (
+                <tr key={ev.id}>
+                  <td>
+                    <strong>{ev.name}</strong>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{ev.slug}</div>
+                  </td>
+                  <td>{ev.round_mode === 'prelims_and_finals' ? 'Prelims + Finals' : 'Single Round'}</td>
+                  <td>
+                    {ev.submission_type} / <code>{ev.preview_mode}</code>
+                  </td>
+                  <td>
+                    {ev.submission_type === 'document' ? (
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${ev.expose_in_chronicles ? 'btn-primary' : ''}`}
+                        onClick={async () => {
+                          await upsertEvent({
+                            id: ev.id,
+                            expose_in_chronicles: !ev.expose_in_chronicles,
+                          });
+                          await refreshEvents();
+                        }}
+                      >
+                        {ev.expose_in_chronicles ? 'Enabled (Click to Hide)' : 'Hidden (Click to Show)'}
+                      </button>
+                    ) : (
+                      <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>N/A (Video)</span>
+                    )}
+                  </td>
+                  <td>{new Date(ev.submission_deadline).toLocaleString()}</td>
+                  <td>
+                    <StatusBadge status={ev.status} />
+                  </td>
+                  <td style={{ display: 'flex', gap: '6px' }}>
+                    <button type="button" className="btn btn-sm" onClick={() => loadEventForEdit(ev)}>
+                      Edit
+                    </button>
+                    {ev.status !== 'archived' && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        onClick={async () => {
+                          await upsertEvent({ id: ev.id, status: 'archived' });
+                          await refreshEvents();
+                        }}
+                      >
+                        Archive
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Create / Edit Event Form */}
+      <form className="card" onSubmit={handleSaveEvent}>
+        <div className="section-header">
+          <h2 style={{ fontSize: '17px' }}>{editingId ? `Edit Event: ${name}` : 'Create New Event'}</h2>
+        </div>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
+            gap: '14px',
+          }}
+        >
+          <div>
+            <label className="field-label">Event Name *</label>
+            <input className="input" required value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+          <div>
+            <label className="field-label">URL Slug (auto if blank)</label>
+            <input className="input" value={slug} onChange={(e) => setSlug(e.target.value)} />
+          </div>
+          <div>
+            <label className="field-label">Round Mode</label>
+            <select
+              className="select"
+              value={roundMode}
+              onChange={(e) => setRoundMode(e.target.value as EventRoundMode)}
+            >
+              <option value="single_round">Single Round</option>
+              <option value="prelims_and_finals">Prelims + Finals (Shortlisted Finalists)</option>
+            </select>
+          </div>
+          <div>
+            <label className="field-label">Submission Type</label>
+            <select
+              className="select"
+              value={submissionType}
+              onChange={(e) => setSubmissionType(e.target.value as SubmissionType)}
+            >
+              <option value="document">Document (.doc / .docx)</option>
+              <option value="video_link">Google Drive Video Link (Debate)</option>
+            </select>
+          </div>
+          <div>
+            <label className="field-label">Preview Interface Mode</label>
+            <select
+              className="select"
+              value={previewMode}
+              onChange={(e) => setPreviewMode(e.target.value as PreviewMode)}
+            >
+              <option value="drive_preview">Standard Drive Preview Embed</option>
+              <option value="structured_copy">
+                Kakatiya Chronicles (Clean Copy-Paste + Original Preview Link)
+              </option>
+            </select>
+          </div>
+          <div>
+            <label className="field-label">Max File Size (MB)</label>
+            <input
+              type="number"
+              min={1}
+              max={50}
+              step="0.5"
+              className="input"
+              value={maxMb}
+              onChange={(e) => setMaxMb(Number(e.target.value))}
+            />
+          </div>
+          <div>
+            <label className="field-label">Prelims / Main Deadline *</label>
+            <input
+              type="datetime-local"
+              required
+              className="input"
+              value={deadline}
+              onChange={(e) => setDeadline(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="field-label">Event Status</label>
+            <select
+              className="select"
+              value={status}
+              onChange={(e) => setStatus(e.target.value as EventStatus)}
+            >
+              <option value="draft">Draft</option>
+              <option value="active">Active</option>
+              <option value="closed">Closed</option>
+              <option value="archived">Archived</option>
+            </select>
+          </div>
+
+          {roundMode === 'prelims_and_finals' && (
+            <>
+              <div>
+                <label className="field-label">Finals Submission Type</label>
+                <select
+                  className="select"
+                  value={finalsSubmissionType}
+                  onChange={(e) => setFinalsSubmissionType(e.target.value as SubmissionType)}
+                >
+                  <option value="document">Document (.doc / .docx)</option>
+                  <option value="video_link">Google Drive Video Link</option>
+                </select>
+              </div>
+              <div>
+                <label className="field-label">Finals Deadline</label>
+                <input
+                  type="datetime-local"
+                  className="input"
+                  value={finalsDeadline}
+                  onChange={(e) => setFinalsDeadline(e.target.value)}
+                />
+              </div>
+            </>
+          )}
+        </div>
+
+        <div style={{ marginTop: '12px' }}>
+          <label className="field-label">Description / Guidelines</label>
+          <textarea
+            className="textarea"
+            rows={2}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </div>
+
+        <div style={{ display: 'flex', gap: '18px', flexWrap: 'wrap', marginTop: '12px', fontSize: '13px' }}>
+          <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <input
+              type="checkbox"
+              checked={exposeInChronicles}
+              onChange={(e) => setExposeInChronicles(e.target.checked)}
+            />
+            Display Submissions in Kakatiya Chronicles
+          </label>
+          <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <input
+              type="checkbox"
+              checked={requiresTitle}
+              onChange={(e) => setRequiresTitle(e.target.checked)}
+            />
+            Require Abstract Title Field
+          </label>
+          <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <input
+              type="checkbox"
+              checked={requiresDepartment}
+              onChange={(e) => setRequiresDepartment(e.target.checked)}
+            />
+            Require Canonical Department Dropdown
+          </label>
+          <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <input
+              type="checkbox"
+              checked={allowReeval}
+              onChange={(e) => setAllowReeval(e.target.checked)}
+            />
+            Allow Judge Re-evaluation
+          </label>
+          <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <input
+              type="checkbox"
+              checked={allowCrossJudge}
+              onChange={(e) => setAllowCrossJudge(e.target.checked)}
+            />
+            Allow Cross-Judge Score Visibility
+          </label>
+          {roundMode === 'prelims_and_finals' && (
+            <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <input
+                type="checkbox"
+                checked={finalsOpen}
+                onChange={(e) => setFinalsOpen(e.target.checked)}
+              />
+              Finals Submission Window Open
+            </label>
+          )}
+        </div>
+
+        <div style={{ marginTop: '16px' }}>
+          <button type="submit" className="btn btn-primary" disabled={saving}>
+            {saving ? 'Saving...' : editingId ? 'Update Event' : 'Create Event'}
+          </button>
+        </div>
+      </form>
+
+      {/* Configurable Rubric Builder */}
+      <div className="card">
+        <div className="section-header">
+          <h2 style={{ fontSize: '17px' }}>Event Rubric Configuration</h2>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <select
+              className="select"
+              style={{ width: 'auto' }}
+              value={rubricEventId}
+              onChange={(e) => setRubricEventId(e.target.value)}
+            >
+              {events.map((ev) => (
+                <option key={ev.id} value={ev.id}>
+                  {ev.name}
+                </option>
+              ))}
+            </select>
+            <select
+              className="select"
+              style={{ width: 'auto' }}
+              value={rubricRound}
+              onChange={(e) => setRubricRound(e.target.value as SubmissionRound)}
+            >
+              <option value="prelims">Prelims Rubric</option>
+              <option value="finals">Finals Rubric</option>
+            </select>
+          </div>
+        </div>
+
+        <div style={{ marginBottom: '14px' }}>
+          <label className="field-label">Rubric Title</label>
+          <input
+            className="input"
+            style={{ maxWidth: '380px' }}
+            value={rubricTitle}
+            onChange={(e) => setRubricTitle(e.target.value)}
+          />
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '14px' }}>
+          {criteria.map((c, idx) => (
+            <div
+              key={idx}
+              style={{
+                border: '1px solid var(--border)',
+                borderRadius: '6px',
+                padding: '12px',
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                gap: '10px',
+                alignItems: 'end',
+              }}
+            >
+              <div>
+                <label className="field-label">Criterion Name</label>
+                <input
+                  className="input"
+                  value={c.name}
+                  onChange={(e) => {
+                    const next = [...criteria];
+                    next[idx].name = e.target.value;
+                    setCriteria(next);
+                  }}
+                />
+              </div>
+              <div>
+                <label className="field-label">Type</label>
+                <select
+                  className="select"
+                  value={c.criterion_type}
+                  onChange={(e) => {
+                    const next = [...criteria];
+                    next[idx].criterion_type = e.target.value as CriterionType;
+                    setCriteria(next);
+                  }}
+                >
+                  <option value="numeric_scale">Numeric Scale</option>
+                  <option value="binary_decision">Accept / Reject</option>
+                </select>
+              </div>
+              {c.criterion_type === 'numeric_scale' && (
+                <>
+                  <div>
+                    <label className="field-label">Min</label>
+                    <input
+                      type="number"
+                      className="input"
+                      value={c.min_score}
+                      onChange={(e) => {
+                        const next = [...criteria];
+                        next[idx].min_score = Number(e.target.value);
+                        setCriteria(next);
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label">Max</label>
+                    <input
+                      type="number"
+                      className="input"
+                      value={c.max_score}
+                      onChange={(e) => {
+                        const next = [...criteria];
+                        next[idx].max_score = Number(e.target.value);
+                        setCriteria(next);
+                      }}
+                    />
+                  </div>
+                </>
+              )}
+              <div>
+                <label className="field-label">Weight</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  className="input"
+                  value={c.weight}
+                  onChange={(e) => {
+                    const next = [...criteria];
+                    next[idx].weight = Number(e.target.value);
+                    setCriteria(next);
+                  }}
+                />
+              </div>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <label style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center' }}>
+                  <input
+                    type="checkbox"
+                    checked={c.is_mandatory}
+                    onChange={(e) => {
+                      const next = [...criteria];
+                      next[idx].is_mandatory = e.target.checked;
+                      setCriteria(next);
+                    }}
+                  />
+                  Mandatory
+                </label>
+                <label style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center' }}>
+                  <input
+                    type="checkbox"
+                    checked={c.comment_required}
+                    onChange={(e) => {
+                      const next = [...criteria];
+                      next[idx].comment_required = e.target.checked;
+                      setCriteria(next);
+                    }}
+                  />
+                  Req. Note
+                </label>
+              </div>
+              <div style={{ display: 'flex', gap: '4px' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={idx === 0}
+                  onClick={() => moveCriterion(idx, -1)}
+                >
+                  <ArrowUp size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={idx === criteria.length - 1}
+                  onClick={() => moveCriterion(idx, 1)}
+                >
+                  <ArrowDown size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={() => setCriteria(criteria.filter((_, i) => i !== idx))}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() =>
+              setCriteria([
+                ...criteria,
+                {
+                  name: 'New Criterion',
+                  description: '',
+                  criterion_type: 'numeric_scale',
+                  min_score: 1,
+                  max_score: 10,
+                  weight: 1,
+                  is_mandatory: true,
+                  comment_required: false,
+                },
+              ])
+            }
+          >
+            <Plus size={15} /> Add Criterion
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={saving || criteria.length === 0}
+            onClick={handlePublishRubric}
+          >
+            Publish Active Rubric Version
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
