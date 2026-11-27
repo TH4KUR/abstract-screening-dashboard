@@ -1,14 +1,31 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Download, ExternalLink, Image as ImageIcon, QrCode } from 'lucide-react';
-import { StructuredContentBlock } from '../../types/domain';
-import { copyImageToClipboard, copyPlainText } from '../../utils/clipboard';
+import { normalizeStructuredBlocks } from '../../../supabase/functions/_shared/listGrouping';
+import { StructuredContentBlock, StructuredListBlock } from '../../types/domain';
+import {
+  buildAllContentClipboardPayload,
+  buildListHtml,
+  buildListPlainText,
+  copyImageToClipboard,
+  copyPlainText,
+  copyRichContent,
+} from '../../utils/clipboard';
 import { buildDriveOpenUrl, buildDrivePreviewUrl } from '../../utils/driveUrl';
+
+export interface StructuredSubmissionMeta {
+  title: string;
+  authorsText: string;
+  teamName?: string | null;
+  college?: string | null;
+  department?: string | null;
+}
 
 interface StructuredCopyReaderProps {
   blocks: StructuredContentBlock[] | null;
   status: 'not_applicable' | 'pending' | 'processing' | 'ready' | 'failed';
   driveFileId: string | null;
   previewUrl: string | null;
+  submissionMeta?: StructuredSubmissionMeta | null;
 }
 
 export function StructuredCopyReader({
@@ -16,6 +33,7 @@ export function StructuredCopyReader({
   status,
   driveFileId,
   previewUrl,
+  submissionMeta,
 }: StructuredCopyReaderProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -63,6 +81,54 @@ export function StructuredCopyReader({
     }, 1800);
   };
 
+  const normalizedBlocks = useMemo(() => normalizeStructuredBlocks(blocks), [blocks]);
+
+  const metaFields = useMemo(() => {
+    if (!submissionMeta) return [];
+    const fields: Array<{ key: string; label: string; value: string }> = [
+      { key: 'title', label: 'Abstract Title', value: submissionMeta.title.trim() },
+      { key: 'authors', label: 'Author Name(s)', value: submissionMeta.authorsText.trim() },
+    ];
+    if (submissionMeta.teamName?.trim()) {
+      fields.push({ key: 'team', label: 'Team', value: submissionMeta.teamName.trim() });
+    }
+    if (submissionMeta.college?.trim()) {
+      fields.push({
+        key: 'college',
+        label: 'College / Institution',
+        value: submissionMeta.college.trim(),
+      });
+    }
+    if (submissionMeta.department?.trim()) {
+      fields.push({
+        key: 'department',
+        label: 'Department',
+        value: submissionMeta.department.trim(),
+      });
+    }
+    return fields.filter((f) => f.value.length > 0);
+  }, [submissionMeta]);
+
+  const handleCopyMetaField = async (key: string, value: string) => {
+    try {
+      await copyPlainText(value);
+      markCopied(`meta-${key}`);
+    } catch (err) {
+      setCopyError(err instanceof Error ? err.message : 'Unable to copy metadata field');
+    }
+  };
+
+  const handleCopyAllMetadata = async () => {
+    if (metaFields.length === 0) return;
+    const text = metaFields.map((f) => `${f.label}: ${f.value}`).join('\n');
+    try {
+      await copyPlainText(text);
+      markCopied('meta-all');
+    } catch (err) {
+      setCopyError(err instanceof Error ? err.message : 'Unable to copy metadata');
+    }
+  };
+
   const handleCopyParagraph = async (idx: number, text: string) => {
     try {
       await copyPlainText(text);
@@ -72,17 +138,25 @@ export function StructuredCopyReader({
     }
   };
 
-  const handleCopyAllParagraphs = async () => {
-    if (!blocks) return;
-    const allText = blocks
-      .filter((b) => b.type === 'paragraph')
-      .map((b) => b.text)
-      .join('\n\n');
+  const handleCopyList = async (block: StructuredListBlock) => {
     try {
-      await copyPlainText(allText);
+      await copyRichContent({
+        html: buildListHtml(block),
+        text: buildListPlainText(block),
+      });
+      markCopied(`l-${block.index}`);
+    } catch (err) {
+      setCopyError(err instanceof Error ? err.message : 'Unable to copy list');
+    }
+  };
+
+  const handleCopyAllContent = async () => {
+    if (normalizedBlocks.length === 0) return;
+    try {
+      await copyRichContent(buildAllContentClipboardPayload(normalizedBlocks));
       markCopied('all');
     } catch (err) {
-      setCopyError(err instanceof Error ? err.message : 'Unable to copy text');
+      setCopyError(err instanceof Error ? err.message : 'Unable to copy content');
     }
   };
 
@@ -116,17 +190,23 @@ export function StructuredCopyReader({
         }}
       >
         <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text)' }}>
-          Clean Copy-Paste Reader (Canva-ready plain paragraphs, extracted images & preview QR)
+          Clean Copy-Paste Reader (Canva-ready paragraphs, native lists, images &amp; preview QR)
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          {blocks && blocks.some((b) => b.type === 'paragraph') && (
+          {metaFields.length > 0 && (
+            <button type="button" className="btn btn-sm" onClick={handleCopyAllMetadata}>
+              {copiedId === 'meta-all' ? <Check size={13} /> : <Copy size={13} />}
+              {copiedId === 'meta-all' ? 'Metadata Copied!' : 'Copy All Metadata'}
+            </button>
+          )}
+          {normalizedBlocks.some((b) => b.type === 'paragraph' || b.type === 'list') && (
             <button
               type="button"
               className="btn btn-sm btn-primary"
-              onClick={handleCopyAllParagraphs}
+              onClick={handleCopyAllContent}
             >
               {copiedId === 'all' ? <Check size={13} /> : <Copy size={13} />}
-              {copiedId === 'all' ? 'All Copied!' : 'Copy All Paragraphs'}
+              {copiedId === 'all' ? 'All Copied!' : 'Copy All Content'}
             </button>
           )}
           {originalPreviewHref && (
@@ -210,7 +290,64 @@ export function StructuredCopyReader({
         </div>
       )}
 
-      {status === 'failed' || !blocks || blocks.length === 0 ? (
+      {metaFields.length > 0 && (
+        <div
+          className="structured-meta-grid"
+          aria-label="Submission metadata copy blocks"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))',
+            gap: '8px',
+          }}
+        >
+          {metaFields.map((field) => {
+            const isCopied = copiedId === `meta-${field.key}`;
+            return (
+              <div
+                key={field.key}
+                className="structured-paragraph-card"
+                style={{ padding: '10px 12px', alignItems: 'center' }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.03em',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    {field.label}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: '13px',
+                      fontWeight: 600,
+                      color: 'var(--text)',
+                      overflowWrap: 'anywhere',
+                    }}
+                  >
+                    {field.value}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${isCopied ? 'btn-primary' : ''}`}
+                  style={{ flexShrink: 0 }}
+                  aria-label={`Copy ${field.label}`}
+                  onClick={() => handleCopyMetaField(field.key, field.value)}
+                >
+                  {isCopied ? <Check size={13} /> : <Copy size={13} />}
+                  {isCopied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {status === 'failed' || normalizedBlocks.length === 0 ? (
         <div className="alert info">
           Structured paragraph extraction is unavailable for this file. Use{' '}
           {originalPreviewHref ? (
@@ -224,7 +361,7 @@ export function StructuredCopyReader({
         </div>
       ) : (
         <div className="structured-reader">
-          {blocks.map((block) => {
+          {normalizedBlocks.map((block) => {
             if (block.type === 'paragraph') {
               const key = `p-${block.index}`;
               const isCopied = copiedId === key;
@@ -239,6 +376,42 @@ export function StructuredCopyReader({
                   >
                     {isCopied ? <Check size={13} /> : <Copy size={13} />}
                     {isCopied ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              );
+            }
+
+            if (block.type === 'list') {
+              const key = `l-${block.index}`;
+              const isCopied = copiedId === key;
+              const ListTag = block.listType === 'ordered' ? 'ol' : 'ul';
+              return (
+                <div key={key} className="structured-paragraph-card">
+                  <div className="structured-paragraph-text">
+                    <ListTag className="structured-list">
+                      {block.items.map((item, itemIdx) => (
+                        <li
+                          key={`${key}-i-${itemIdx}`}
+                          style={
+                            item.level
+                              ? { marginLeft: `${Math.min(item.level, 3) * 18}px` }
+                              : undefined
+                          }
+                        >
+                          {item.text}
+                        </li>
+                      ))}
+                    </ListTag>
+                  </div>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${isCopied ? 'btn-primary' : ''}`}
+                    style={{ flexShrink: 0 }}
+                    title="Copy formatted list for Canva"
+                    onClick={() => handleCopyList(block)}
+                  >
+                    {isCopied ? <Check size={13} /> : <Copy size={13} />}
+                    {isCopied ? 'Copied List' : 'Copy List'}
                   </button>
                 </div>
               );

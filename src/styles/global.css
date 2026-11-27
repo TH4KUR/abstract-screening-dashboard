@@ -430,6 +430,15 @@ textarea {
   color: var(--text);
 }
 
+.structured-list {
+  margin: 0;
+  padding-left: 20px;
+  white-space: normal;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 .structured-image-card {
   display: flex;
   flex-direction: column;

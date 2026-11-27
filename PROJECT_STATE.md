@@ -11,8 +11,8 @@
 Deliver a strongly typed, database-secured, multi-event submission, screening, and judging platform preserving the visual language and interaction patterns of `deekshithvodela/assignment-screening-appscript-webapp` while replacing Google Sheets / Apps Script with Supabase PostgreSQL + RLS + Edge Functions + modular Google Drive Storage Nodes.
 
 ## Current State
-- Implementation plan covers Sections 1–28 (`implementation_plan.md`).
-- Schema migrations `0001`–`0010`, 9 Deno Edge Functions, persistent Two-Tier Workspace Header & Option Bars across viewports, floating `Explore Participants` slide-over drawer (`<= 1080px`), refcounted modal scroll-isolation, WCAG 2.2 AA accessibility updates, lazy route/chart splitting, ErrorBoundary protection, complete per-event RBAC enforcement, publishable shortlisted-only `evaluation_completed` workflow, Prelims/Finals -> Event Drive folder hierarchy with abstract-title file naming, Same-DB/External Supabase delegate table connector, combined zero-PII participant declaration, Team Head Google Drive folder links, grouped unique Registered Delegates import roster, staff-only Multi-Role & Platform Admin dropdown manager, and local test sandbox (`VITE_LOCAL_TEST_BYPASS=true`, dev-only) are implemented cleanly in `.`.
+- Implementation plan covers Sections 1–32 (`implementation_plan.md`).
+- Schema migrations `0001`–`0012`, 9 Deno Edge Functions, persistent Two-Tier Workspace Header & Option Bars across viewports, floating `Explore Participants` slide-over drawer (`<= 1080px`), refcounted modal scroll-isolation, WCAG 2.2 AA accessibility updates, lazy route/chart splitting, ErrorBoundary protection, complete per-event RBAC enforcement, publishable shortlisted-only `evaluation_completed` workflow, Prelims/Finals -> Event Drive folder hierarchy with abstract-title file naming, Same-DB/External Supabase delegate & team formation connector, grouped Canva rich-HTML list extraction with v2 auto-upgrade + metadata copy blocks, combined zero-PII participant declaration, event-round-scoped Team Head Google Drive folder links, grouped unique Registered Delegates import roster, staff-only Multi-Role & Platform Admin dropdown manager, and local test sandbox (`VITE_LOCAL_TEST_BYPASS=true`, dev-only) are implemented cleanly in `.`.
 
 ## Architecture
 - **Single Primary Supabase Project:** Holds all PostgreSQL tables, RLS policies, `SECURITY DEFINER` Judge-blinded RPCs, Auth, and Deno Edge Functions.
@@ -75,4 +75,4 @@ Deliver a strongly typed, database-secured, multi-event submission, screening, a
 - Live Supabase RLS / OAuth / Drive E2E: NOT RUN (requires live Supabase & Google OAuth environment credentials)
 
 ## Next Direction
-- Provision Primary Supabase project, apply `supabase/migrations/*.sql` (`0001`–`0010`), deploy all 9 Edge Functions, set secrets, optionally pre-populate users via SQL Editor (`docs/deployment-guide.md` & `docs/sql-population-guide.md`), and run live integration verification.
+- Provision Primary Supabase project, apply `supabase/migrations/*.sql` (`0001`–`0012`), deploy all 9 Edge Functions, set secrets, optionally pre-populate users via SQL Editor (`docs/deployment-guide.md` & `docs/sql-population-guide.md`), and run live integration verification.

@@ -17,7 +17,9 @@ Deno.serve(async (req) => {
         .eq('is_active', true),
       adminClient
         .from('event_registrations')
-        .select('id, event_id, status, is_finalist, finalist_published, finalist_published_at, events(*)')
+        .select(
+          'id, event_id, status, is_finalist, finalist_published, finalist_published_at, team_id, team_name, team_role, team_members, events(*)',
+        )
         .eq('profile_id', profile.id)
         .eq('status', 'active'),
     ]);

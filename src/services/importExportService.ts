@@ -25,6 +25,10 @@ export async function runParticipantImport(params: {
       phone: r.phone,
       college: r.college,
       department: r.department,
+      teamId: r.teamId,
+      teamName: r.teamName,
+      teamRole: r.teamRole,
+      teamMembers: r.teamMembers,
     })),
   });
 }
@@ -35,7 +39,7 @@ export async function fetchEventRegistrationsWithProfiles(eventId?: string) {
   let query = supabase
     .from('event_registrations')
     .select(
-      'id, event_id, profile_id, status, is_finalist, created_at, events(id, name), profiles!event_registrations_profile_id_fkey(id, full_name, email, phone, college, department)',
+      'id, event_id, profile_id, status, is_finalist, team_id, team_name, team_role, team_members, created_at, events(id, name), profiles!event_registrations_profile_id_fkey(id, full_name, email, phone, college, department)',
     )
     .eq('status', 'active')
     .order('created_at', { ascending: false });

@@ -1,5 +1,13 @@
 import { SupabaseClient } from 'npm:@supabase/supabase-js@2.49.1';
 
+export interface SyncTeamMemberInput {
+  full_name: string;
+  email: string;
+  college?: string | null;
+  department?: string | null;
+  role?: string | null;
+}
+
 export interface SyncDelegateRowInput {
   fullName: string;
   email: string;
@@ -7,6 +15,10 @@ export interface SyncDelegateRowInput {
   phone?: string;
   college?: string;
   department?: string;
+  teamId?: string;
+  teamName?: string;
+  teamRole?: string;
+  teamMembers?: SyncTeamMemberInput[];
 }
 
 export interface SyncDelegateResult {
@@ -95,6 +107,10 @@ export async function syncDelegatesBatch(params: {
         phone: prev.phone || raw.phone?.trim() || undefined,
         college: prev.college || raw.college?.trim() || undefined,
         department: prev.department || raw.department?.trim() || undefined,
+        teamId: prev.teamId || raw.teamId?.trim() || undefined,
+        teamName: prev.teamName || raw.teamName?.trim() || undefined,
+        teamRole: prev.teamRole || raw.teamRole?.trim() || undefined,
+        teamMembers: prev.teamMembers?.length ? prev.teamMembers : raw.teamMembers,
       });
     } else {
       seenEmails.set(normalizedEmail, {
@@ -104,6 +120,10 @@ export async function syncDelegatesBatch(params: {
         phone: raw.phone?.trim() || undefined,
         college: raw.college?.trim() || undefined,
         department: raw.department?.trim() || undefined,
+        teamId: raw.teamId?.trim() || undefined,
+        teamName: raw.teamName?.trim() || undefined,
+        teamRole: raw.teamRole?.trim() || undefined,
+        teamMembers: raw.teamMembers,
       });
     }
   });
@@ -165,11 +185,55 @@ export async function syncDelegatesBatch(params: {
     profilesUpserted += (upsertedRows ?? []).length;
   }
 
+  // Pre-aggregate team rosters per (eventId, teamKey) so every co-registered member
+  // gets the complete normalized team_members array on their registration record.
+  const teamRosterByEventAndKey = new Map<string, Map<string, SyncTeamMemberInput>>();
+  for (const row of allRows) {
+    const teamKey = (row.teamId || row.teamName || '').trim().toLowerCase();
+    if (!teamKey) continue;
+
+    for (const evName of row.eventNames) {
+      const ev = eventByName.get(evName.trim().toLowerCase());
+      if (!ev) continue;
+      const bucketKey = `${ev.id}:${teamKey}`;
+      let memberMap = teamRosterByEventAndKey.get(bucketKey);
+      if (!memberMap) {
+        memberMap = new Map<string, SyncTeamMemberInput>();
+        teamRosterByEventAndKey.set(bucketKey, memberMap);
+      }
+
+      if (!memberMap.has(row.email)) {
+        memberMap.set(row.email, {
+          full_name: row.fullName,
+          email: row.email,
+          college: row.college ?? null,
+          department: row.department ?? null,
+          role: row.teamRole ?? null,
+        });
+      }
+      for (const extraMember of row.teamMembers ?? []) {
+        const extraKey = (extraMember.email || extraMember.full_name || '').trim().toLowerCase();
+        if (!extraKey || memberMap.has(extraKey)) continue;
+        memberMap.set(extraKey, {
+          full_name: extraMember.full_name,
+          email: extraMember.email ?? '',
+          college: extraMember.college ?? null,
+          department: extraMember.department ?? null,
+          role: extraMember.role ?? null,
+        });
+      }
+    }
+  }
+
   const registrationPayloads: Array<{
     event_id: string;
     profile_id: string;
     registration_source: 'import';
     status: 'active';
+    team_id?: string | null;
+    team_name?: string | null;
+    team_role?: string | null;
+    team_members?: SyncTeamMemberInput[] | null;
   }> = [];
 
   for (const row of allRows) {
@@ -182,14 +246,22 @@ export async function syncDelegatesBatch(params: {
       if (ev) uniqueEventIdsForRow.add(ev.id);
     }
 
+    const teamKey = (row.teamId || row.teamName || '').trim().toLowerCase();
     for (const evId of uniqueEventIdsForRow) {
       touchedEventIds.add(evId);
       desiredPairs.add(`${evId}:${profileId}`);
+      const bucketMembers = teamKey
+        ? Array.from(teamRosterByEventAndKey.get(`${evId}:${teamKey}`)?.values() ?? [])
+        : row.teamMembers ?? [];
       registrationPayloads.push({
         event_id: evId,
         profile_id: profileId,
         registration_source: 'import',
         status: 'active',
+        ...(row.teamId !== undefined ? { team_id: row.teamId || null } : {}),
+        ...(row.teamName !== undefined ? { team_name: row.teamName || null } : {}),
+        ...(row.teamRole !== undefined ? { team_role: row.teamRole || null } : {}),
+        ...(bucketMembers.length > 0 ? { team_members: bucketMembers } : {}),
       });
     }
   }

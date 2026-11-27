@@ -158,6 +158,14 @@ export function ParticipantDashboard() {
                             <Award size={12} /> Shortlisted Finalist
                           </span>
                         )}
+                        {reg.team_name && (
+                          <span className="status-badge info">
+                            Team: {reg.team_name}
+                            {reg.team_members && reg.team_members.length > 0
+                              ? ` (${reg.team_members.map((m) => m.full_name).filter(Boolean).join(', ')})`
+                              : ''}
+                          </span>
+                        )}
                       </div>
                     </div>
 

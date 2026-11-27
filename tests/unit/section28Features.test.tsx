@@ -174,10 +174,9 @@ describe('Drive Naming Helpers, Blinded No-PII Declaration, Drive Folder Links &
     expect(folderLink.getAttribute('target')).toBe('_blank');
     expect(folderLink.getAttribute('rel')).toBe('noopener noreferrer');
 
-    const rootLink = screen.getByRole('link', { name: /Google Drive Node A \(Primary\) \(Root Folder\)/i });
-    expect(rootLink.getAttribute('href')).toBe(
-      'https://drive.google.com/drive/folders/1DemoDriveFolderNodeA',
-    );
+    // Team Heads must only see their event-round abstracts folder, never the root Storage Node folder
+    expect(screen.queryByRole('link', { name: /Root Folder/i })).toBeNull();
+    expect(document.querySelector('a[href*="1DemoDriveFolderNodeA"]')).toBeNull();
 
     const openEventFolder = screen.getByRole('link', { name: /Open Event Folder/i });
     expect(openEventFolder.getAttribute('href')).toBe(

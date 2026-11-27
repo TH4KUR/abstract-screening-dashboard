@@ -10,6 +10,10 @@ export interface ParsedDelegateRow {
   phone?: string;
   college?: string;
   department?: string;
+  teamId?: string;
+  teamName?: string;
+  teamRole?: string;
+  teamMembers?: Array<{ full_name: string; email: string }>;
 }
 
 export interface InvalidDelegateRow {
@@ -125,6 +129,10 @@ export function parseDelegatePasteInput(
     phone: -1,
     college: -1,
     department: -1,
+    teamId: -1,
+    teamName: -1,
+    teamRole: -1,
+    teamMembers: -1,
   };
 
   if (headerDetected) {
@@ -136,6 +144,14 @@ export function parseDelegatePasteInput(
       phone: lower.findIndex((h) => h.includes('phone') || h.includes('mobile')),
       college: lower.findIndex((h) => h.includes('college') || h.includes('institution')),
       department: lower.findIndex((h) => h.includes('department') || h.includes('dept')),
+      teamId: lower.findIndex((h) => h === 'team id' || h === 'team_id'),
+      teamName: lower.findIndex(
+        (h) => h === 'team' || h === 'team name' || h === 'team_name',
+      ),
+      teamRole: lower.findIndex((h) => h === 'team role' || h === 'team_role'),
+      teamMembers: lower.findIndex(
+        (h) => h === 'team members' || h === 'team_members' || h === 'teammates',
+      ),
     };
   }
 
@@ -212,6 +228,18 @@ export function parseDelegatePasteInput(
     const college = colMap.college >= 0 ? cells[colMap.college]?.trim() || undefined : undefined;
     const department =
       colMap.department >= 0 ? cells[colMap.department]?.trim() || undefined : undefined;
+    const teamId = colMap.teamId >= 0 ? cells[colMap.teamId]?.trim() || undefined : undefined;
+    const teamName = colMap.teamName >= 0 ? cells[colMap.teamName]?.trim() || undefined : undefined;
+    const teamRole = colMap.teamRole >= 0 ? cells[colMap.teamRole]?.trim() || undefined : undefined;
+    const rawMembers =
+      colMap.teamMembers >= 0 ? cells[colMap.teamMembers]?.trim() || undefined : undefined;
+    const teamMembers = rawMembers
+      ? rawMembers
+          .split(/[,;]/)
+          .map((m) => m.trim())
+          .filter(Boolean)
+          .map((m) => ({ full_name: m, email: '' }))
+      : undefined;
 
     const tracked = rowTracker.get(email) ?? [];
     tracked.push(rowNumber);
@@ -229,6 +257,10 @@ export function parseDelegatePasteInput(
         phone: existing.phone ?? phone,
         college: existing.college ?? college,
         department: existing.department ?? department,
+        teamId: existing.teamId ?? teamId,
+        teamName: existing.teamName ?? teamName,
+        teamRole: existing.teamRole ?? teamRole,
+        teamMembers: existing.teamMembers ?? teamMembers,
       });
     } else {
       deduped.set(email, {
@@ -241,6 +273,10 @@ export function parseDelegatePasteInput(
         phone,
         college,
         department,
+        teamId,
+        teamName,
+        teamRole,
+        teamMembers,
       });
     }
   }

@@ -73,6 +73,10 @@ export interface ExternalSourcePreviewResponse {
     phone?: string;
     college?: string;
     department?: string;
+    teamId?: string;
+    teamName?: string;
+    teamRole?: string;
+    teamMembersSummary?: string;
   }>;
   unknownEventNames: string[];
   invalidRows: Array<{ rowNumber: number; email: string; reason: string }>;

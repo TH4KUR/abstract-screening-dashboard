@@ -109,12 +109,41 @@ export async function fetchChroniclesSubmissions(
   return (data ?? []) as ChroniclesSubmissionItem[];
 }
 
-export async function triggerChroniclesExtraction(submissionId: string): Promise<void> {
+export async function triggerChroniclesExtraction(
+  submissionId: string,
+  force = false,
+): Promise<void> {
   if (isLocalSandboxActive()) {
-    localSandbox.extractChroniclesForSubmission(submissionId);
+    localSandbox.extractChroniclesForSubmission(submissionId, force);
     return;
   }
-  await invokeEdgeFunction('extract-chronicles', { submission_id: submissionId });
+  await invokeEdgeFunction('extract-chronicles', {
+    submission_id: submissionId,
+    ...(force ? { force: true } : {}),
+  });
+}
+
+export async function triggerChroniclesEventBackfill(
+  eventId: string,
+  force = false,
+): Promise<{
+  processedCount: number;
+  extractedCount: number;
+  failedCount: number;
+  remainingCount: number;
+}> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.extractChroniclesForEvent(eventId, force);
+  }
+  return await invokeEdgeFunction<{
+    processedCount: number;
+    extractedCount: number;
+    failedCount: number;
+    remainingCount: number;
+  }>('extract-chronicles', {
+    event_id: eventId,
+    ...(force ? { force: true } : {}),
+  });
 }
 
 export async function adminEditEvaluation(params: {

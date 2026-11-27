@@ -64,6 +64,14 @@ export interface EventRoleAssignment {
   events?: Pick<EventRecord, 'id' | 'name' | 'slug' | 'status'>;
 }
 
+export interface TeamMemberSummary {
+  full_name: string;
+  email: string;
+  college?: string | null;
+  department?: string | null;
+  role?: string | null;
+}
+
 export interface EventRegistration {
   id: string;
   event_id: string;
@@ -76,6 +84,10 @@ export interface EventRegistration {
   finalist_selected_at: string | null;
   finalist_selection_method: 'group_range' | 'individual' | null;
   finalist_note: string | null;
+  team_id?: string | null;
+  team_name?: string | null;
+  team_role?: string | null;
+  team_members?: TeamMemberSummary[] | null;
   events?: EventRecord;
 }
 
@@ -111,6 +123,18 @@ export interface StructuredParagraphBlock {
   style?: string;
 }
 
+export interface StructuredListItem {
+  text: string;
+  level?: number;
+}
+
+export interface StructuredListBlock {
+  type: 'list';
+  index: number;
+  listType: 'bullet' | 'ordered';
+  items: StructuredListItem[];
+}
+
 export interface StructuredImageBlock {
   type: 'image';
   index: number;
@@ -122,7 +146,10 @@ export interface StructuredImageBlock {
   viewUrl: string | null;
 }
 
-export type StructuredContentBlock = StructuredParagraphBlock | StructuredImageBlock;
+export type StructuredContentBlock =
+  | StructuredParagraphBlock
+  | StructuredListBlock
+  | StructuredImageBlock;
 
 export interface JudgeSubmissionItem {
   submission_id: string;
@@ -163,6 +190,10 @@ export interface TeamHeadSubmissionItem extends Omit<
   phone: string | null;
   college: string | null;
   department: string | null;
+  team_id?: string | null;
+  team_name?: string | null;
+  team_role?: string | null;
+  team_members?: TeamMemberSummary[] | null;
   is_locked: boolean;
   is_finalist: boolean;
   submission_version: number;
@@ -196,6 +227,9 @@ export interface RankingRow {
   participant_email: string;
   college: string | null;
   department: string | null;
+  team_id?: string | null;
+  team_name?: string | null;
+  team_members?: TeamMemberSummary[] | null;
   blind_code: string;
   title: string;
   submission_status: SubmissionStatus;
@@ -226,6 +260,9 @@ export interface ChroniclesSubmissionItem {
   participant_email: string;
   college: string | null;
   department: string | null;
+  team_id?: string | null;
+  team_name?: string | null;
+  team_members?: TeamMemberSummary[] | null;
   blind_code: string;
   title: string;
   submitted_at: string;
@@ -235,6 +272,7 @@ export interface ChroniclesSubmissionItem {
   extracted_media: Array<Record<string, unknown>> | null;
   structured_status: 'not_applicable' | 'pending' | 'processing' | 'ready' | 'failed';
   structured_error: string | null;
+  extraction_version?: number;
 }
 
 export interface StorageNode {
@@ -305,7 +343,7 @@ export interface RankingJudgeStat {
 export interface TeamHeadDriveFolder {
   folder_id: string;
   label: string;
-  scope: 'event_round' | 'storage_root';
+  scope: 'event_round';
   node_name: string;
 }
 
@@ -322,6 +360,18 @@ export interface ExternalDelegateSource {
   col_phone: string | null;
   col_college: string | null;
   col_department: string | null;
+  col_team_id?: string | null;
+  col_team_name?: string | null;
+  col_team_role?: string | null;
+  col_team_members?: string | null;
+  team_table?: string | null;
+  team_table_id_col?: string | null;
+  team_table_name_col?: string | null;
+  team_members_table?: string | null;
+  team_member_team_id_col?: string | null;
+  team_member_email_col?: string | null;
+  team_member_name_col?: string | null;
+  team_member_role_col?: string | null;
   filter_column: string | null;
   filter_value: string | null;
   default_event_id: string | null;

@@ -33,6 +33,8 @@ interface GroupedDelegateRow {
     eventId: string;
     eventName: string;
     isFinalist: boolean;
+    teamName?: string | null;
+    teamMembersCount?: number;
   }>;
 }
 
@@ -77,6 +79,11 @@ export function ParticipantImport() {
   const [extColPhone, setExtColPhone] = useState('phone');
   const [extColCollege, setExtColCollege] = useState('college');
   const [extColDepartment, setExtColDepartment] = useState('department');
+  const [extColTeamName, setExtColTeamName] = useState('');
+  const [extColTeamId, setExtColTeamId] = useState('');
+  const [extColTeamMembers, setExtColTeamMembers] = useState('');
+  const [extTeamTable, setExtTeamTable] = useState('');
+  const [extTeamMembersTable, setExtTeamMembersTable] = useState('');
   const [extFilterCol, setExtFilterCol] = useState('');
   const [extFilterVal, setExtFilterVal] = useState('');
   const [extDefaultEventId, setExtDefaultEventId] = useState('');
@@ -130,6 +137,11 @@ export function ParticipantImport() {
     setExtColPhone('phone');
     setExtColCollege('college');
     setExtColDepartment('department');
+    setExtColTeamName('');
+    setExtColTeamId('');
+    setExtColTeamMembers('');
+    setExtTeamTable('');
+    setExtTeamMembersTable('');
     setExtFilterCol('');
     setExtFilterVal('');
     setExtDefaultEventId('');
@@ -161,6 +173,11 @@ export function ParticipantImport() {
         col_phone: extColPhone.trim() || null,
         col_college: extColCollege.trim() || null,
         col_department: extColDepartment.trim() || null,
+        col_team_name: extColTeamName.trim() || null,
+        col_team_id: extColTeamId.trim() || null,
+        col_team_members: extColTeamMembers.trim() || null,
+        team_table: extTeamTable.trim() || null,
+        team_members_table: extTeamMembersTable.trim() || null,
         filter_column: extFilterCol.trim() || null,
         filter_value: extFilterVal.trim() || null,
         default_event_id: extDefaultEventId || null,
@@ -189,6 +206,11 @@ export function ParticipantImport() {
     setExtColPhone(src.col_phone ?? '');
     setExtColCollege(src.col_college ?? '');
     setExtColDepartment(src.col_department ?? '');
+    setExtColTeamName(src.col_team_name ?? '');
+    setExtColTeamId(src.col_team_id ?? '');
+    setExtColTeamMembers(src.col_team_members ?? '');
+    setExtTeamTable(src.team_table ?? '');
+    setExtTeamMembersTable(src.team_members_table ?? '');
     setExtFilterCol(src.filter_column ?? '');
     setExtFilterVal(src.filter_value ?? '');
     setExtDefaultEventId(src.default_event_id ?? '');
@@ -358,6 +380,8 @@ export function ParticipantImport() {
       const eventId = String(r.event_id ?? ev?.id ?? '');
       const eventName = String(ev?.name ?? eventId);
       const isFinalist = Boolean(r.is_finalist);
+      const teamName = typeof r.team_name === 'string' && r.team_name.trim() ? r.team_name.trim() : null;
+      const teamMembersCount = Array.isArray(r.team_members) ? r.team_members.length : 0;
 
       const existing = byProfile.get(profileKey);
       if (existing) {
@@ -367,6 +391,8 @@ export function ParticipantImport() {
             eventId,
             eventName,
             isFinalist,
+            teamName,
+            teamMembersCount,
           });
         }
       } else {
@@ -383,6 +409,8 @@ export function ParticipantImport() {
               eventId,
               eventName,
               isFinalist,
+              teamName,
+              teamMembersCount,
             },
           ],
         });
@@ -708,6 +736,9 @@ export function ParticipantImport() {
                             className={`status-badge ${ev.isFinalist ? 'completed' : 'info'}`}
                           >
                             {ev.eventName}: {ev.isFinalist ? 'Finalist' : 'Active'}
+                            {ev.teamName
+                              ? ` • Team ${ev.teamName}${ev.teamMembersCount ? ` (${ev.teamMembersCount})` : ''}`
+                              : ''}
                           </span>
                         ))}
                       </div>
@@ -942,6 +973,71 @@ export function ParticipantImport() {
           </div>
 
           <div>
+            <label className="field-label" htmlFor="ext-col-team-name">
+              Team Name Column (Optional)
+            </label>
+            <input
+              id="ext-col-team-name"
+              className="input"
+              placeholder="team_name"
+              value={extColTeamName}
+              onChange={(e) => setExtColTeamName(e.target.value)}
+            />
+          </div>
+
+          <div>
+            <label className="field-label" htmlFor="ext-col-team-id">
+              Team ID Column (Optional)
+            </label>
+            <input
+              id="ext-col-team-id"
+              className="input"
+              placeholder="team_id"
+              value={extColTeamId}
+              onChange={(e) => setExtColTeamId(e.target.value)}
+            />
+          </div>
+
+          <div>
+            <label className="field-label" htmlFor="ext-col-team-members">
+              Team Members Column (Optional)
+            </label>
+            <input
+              id="ext-col-team-members"
+              className="input"
+              placeholder="team_members"
+              value={extColTeamMembers}
+              onChange={(e) => setExtColTeamMembers(e.target.value)}
+            />
+          </div>
+
+          <div>
+            <label className="field-label" htmlFor="ext-team-table">
+              Companion Teams Table (Optional)
+            </label>
+            <input
+              id="ext-team-table"
+              className="input"
+              placeholder="teams"
+              value={extTeamTable}
+              onChange={(e) => setExtTeamTable(e.target.value)}
+            />
+          </div>
+
+          <div>
+            <label className="field-label" htmlFor="ext-team-members-table">
+              Companion Team Members Table (Optional)
+            </label>
+            <input
+              id="ext-team-members-table"
+              className="input"
+              placeholder="team_members"
+              value={extTeamMembersTable}
+              onChange={(e) => setExtTeamMembersTable(e.target.value)}
+            />
+          </div>
+
+          <div>
             <label className="field-label" htmlFor="ext-filter-col">
               Filter Column = Value (Optional)
             </label>
@@ -1104,6 +1200,7 @@ export function ParticipantImport() {
                     <th>Delegate Name</th>
                     <th>Email</th>
                     <th>Matched Events</th>
+                    <th>Team</th>
                     <th>College / Dept</th>
                   </tr>
                 </thead>
@@ -1113,12 +1210,27 @@ export function ParticipantImport() {
                       <td>{r.fullName}</td>
                       <td>{r.email}</td>
                       <td>{r.matchedEventNames.join(', ') || 'None'}</td>
+                      <td style={{ fontSize: '12px' }}>
+                        {r.teamName || r.teamId ? (
+                          <div>
+                            <strong>{r.teamName || r.teamId}</strong>
+                            {r.teamRole ? ` (${r.teamRole})` : ''}
+                            {r.teamMembersSummary && (
+                              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                                {r.teamMembersSummary}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
                       <td>{[r.college, r.department].filter(Boolean).join(' • ') || '—'}</td>
                     </tr>
                   ))}
                   {extPreview.sampleRows.length === 0 && (
                     <tr>
-                      <td colSpan={4} style={{ textAlign: 'center', padding: '12px' }}>
+                      <td colSpan={5} style={{ textAlign: 'center', padding: '12px' }}>
                         No valid delegate rows matched the column mapping.
                       </td>
                     </tr>
@@ -1170,6 +1282,14 @@ export function ParticipantImport() {
                       <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
                         {s.participant_email}
                       </div>
+                      {s.team_name && (
+                        <div style={{ fontSize: '11px', color: 'var(--primary)', fontWeight: 600 }}>
+                          Team: {s.team_name}
+                          {s.team_members && s.team_members.length > 0
+                            ? ` (${s.team_members.map((m) => m.full_name).filter(Boolean).join(', ')})`
+                            : ''}
+                        </div>
+                      )}
                     </td>
                     <td>{s.title}</td>
                     <td>v{s.submission_version}</td>

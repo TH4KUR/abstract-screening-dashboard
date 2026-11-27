@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Award, BookOpen, Sparkles } from 'lucide-react';
 import { useEventContext } from '../../hooks/useEventContext';
 import {
@@ -19,6 +19,7 @@ export function KakatiyaChroniclesPage() {
   const [loading, setLoading] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const autoExtractedIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (chroniclesEvents.length === 0) {
@@ -63,19 +64,37 @@ export function KakatiyaChroniclesPage() {
 
   const currentItem = items[selectedIndex] ?? null;
 
-  const handleExtractOnDemand = async () => {
-    if (!currentItem) return;
-    setExtracting(true);
-    setError(null);
-    try {
-      await triggerChroniclesExtraction(currentItem.submission_id);
-      await loadSubmissions();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Extraction failed');
-    } finally {
-      setExtracting(false);
-    }
-  };
+  const handleExtractOnDemand = useCallback(
+    async (force = true) => {
+      if (!currentItem) return;
+      setExtracting(true);
+      setError(null);
+      try {
+        await triggerChroniclesExtraction(currentItem.submission_id, force);
+        await loadSubmissions();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Extraction failed');
+      } finally {
+        setExtracting(false);
+      }
+    },
+    [currentItem, loadSubmissions],
+  );
+
+  // Auto-extract any unextracted or legacy v1 shortlisted entry as soon as it is viewed
+  useEffect(() => {
+    if (!currentItem || loading || extracting) return;
+    const needsAutoExtract =
+      currentItem.structured_status === 'not_applicable' ||
+      currentItem.structured_status === 'pending' ||
+      (currentItem.structured_status === 'ready' &&
+        (currentItem.extraction_version ?? 1) < 2);
+    if (!needsAutoExtract) return;
+    if (autoExtractedIdsRef.current.has(currentItem.submission_id)) return;
+
+    autoExtractedIdsRef.current.add(currentItem.submission_id);
+    handleExtractOnDemand(false);
+  }, [currentItem, loading, extracting, handleExtractOnDemand]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -199,7 +218,10 @@ export function KakatiyaChroniclesPage() {
                         marginBottom: '4px',
                       }}
                     >
-                      <strong style={{ fontSize: '13px' }}>{item.participant_name}</strong>
+                      <strong style={{ fontSize: '13px' }}>
+                        {item.team_name ? `${item.team_name} • ` : ''}
+                        {item.participant_name}
+                      </strong>
                       <code style={{ fontSize: '11px' }}>{item.blind_code}</code>
                     </div>
                     <div
@@ -235,6 +257,18 @@ export function KakatiyaChroniclesPage() {
                   <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
                     <strong>Shortlisted Delegate:</strong> {currentItem.participant_name} (
                     {currentItem.participant_email})
+                    {currentItem.team_name && (
+                      <>
+                        {' '}
+                        • <strong>Team:</strong> {currentItem.team_name}
+                      </>
+                    )}
+                    {currentItem.college && (
+                      <>
+                        {' '}
+                        • <strong>College:</strong> {currentItem.college}
+                      </>
+                    )}
                     {currentItem.department ? (
                       <>
                         {' '}
@@ -246,17 +280,19 @@ export function KakatiyaChroniclesPage() {
                     {currentItem.submission_round})
                   </div>
                 </div>
-                {currentItem.structured_status !== 'ready' && (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    disabled={extracting}
-                    onClick={handleExtractOnDemand}
-                  >
-                    <Sparkles size={14} />
-                    {extracting ? 'Extracting...' : 'Extract Paragraphs & Images'}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className={`btn btn-sm ${currentItem.structured_status !== 'ready' ? 'btn-primary' : ''}`}
+                  disabled={extracting}
+                  onClick={() => handleExtractOnDemand(true)}
+                >
+                  <Sparkles size={14} />
+                  {extracting
+                    ? 'Extracting...'
+                    : currentItem.structured_status === 'ready'
+                      ? 'Re-extract Paragraphs & Lists'
+                      : 'Extract Paragraphs & Lists'}
+                </button>
               </div>
 
               <StructuredCopyReader
@@ -264,6 +300,31 @@ export function KakatiyaChroniclesPage() {
                 status={currentItem.structured_status}
                 driveFileId={currentItem.drive_file_id}
                 previewUrl={currentItem.drive_preview_url}
+                submissionMeta={{
+                  title: currentItem.title,
+                  authorsText:
+                    currentItem.team_members && currentItem.team_members.length > 0
+                      ? Array.from(
+                          new Set([
+                            currentItem.participant_name,
+                            ...currentItem.team_members.map((m) => m.full_name).filter(Boolean),
+                          ]),
+                        ).join(', ')
+                      : currentItem.participant_name,
+                  teamName: currentItem.team_name ?? null,
+                  college:
+                    currentItem.team_members && currentItem.team_members.length > 0
+                      ? Array.from(
+                          new Set(
+                            [
+                              currentItem.college,
+                              ...currentItem.team_members.map((m) => m.college ?? null),
+                            ].filter((c): c is string => Boolean(c && c.trim())),
+                          ),
+                        ).join(', ') || currentItem.college
+                      : currentItem.college,
+                  department: currentItem.department,
+                }}
               />
 
               <div style={{ display: 'flex', gap: '10px' }}>

@@ -6,6 +6,7 @@ import {
   publishNewRubricVersion,
   upsertEvent,
 } from '../../services/eventService';
+import { triggerChroniclesEventBackfill } from '../../services/evaluationService';
 import {
   CriterionType,
   EventRecord,
@@ -155,6 +156,29 @@ export function EventManager() {
     setAllowCrossJudge(false);
   };
 
+  const runEventChroniclesBackfill = async (
+    eventId: string,
+  ): Promise<{ extractedTotal: number; error: string | null }> => {
+    let extractedTotal = 0;
+    try {
+      let remaining = 1;
+      let pass = 0;
+      while (remaining > 0 && pass < 10) {
+        const batchRes = await triggerChroniclesEventBackfill(eventId);
+        extractedTotal += batchRes.extractedCount;
+        remaining = batchRes.remainingCount;
+        pass++;
+        if (batchRes.processedCount === 0) break;
+      }
+      return { extractedTotal, error: null };
+    } catch (err) {
+      return {
+        extractedTotal,
+        error: err instanceof Error ? err.message : 'Automatic extraction failed',
+      };
+    }
+  };
+
   const handleSaveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -168,7 +192,7 @@ export function EventManager() {
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '');
 
-      await upsertEvent({
+      const savedEvent = await upsertEvent({
         ...(editingId ? { id: editingId } : {}),
         name: name.trim(),
         slug: generatedSlug,
@@ -189,8 +213,26 @@ export function EventManager() {
         allow_cross_judge_scores: allowCrossJudge,
       });
 
+      const backfill =
+        exposeInChronicles || previewMode === 'structured_copy'
+          ? await runEventChroniclesBackfill(savedEvent.id)
+          : { extractedTotal: 0, error: null };
+
       await refreshEvents();
-      setMsg({ text: editingId ? 'Event updated.' : 'Event created.', type: 'success' });
+      const baseMsg = editingId ? 'Event updated.' : 'Event created.';
+      if (backfill.error) {
+        setMsg({
+          text: `${baseMsg} Automatic extraction note: ${backfill.error}`,
+          type: 'success',
+        });
+      } else if (backfill.extractedTotal > 0) {
+        setMsg({
+          text: `${baseMsg} Automatically extracted ${backfill.extractedTotal} existing submission(s) for structured reader & Chronicles.`,
+          type: 'success',
+        });
+      } else {
+        setMsg({ text: baseMsg, type: 'success' });
+      }
       resetForm();
     } catch (err) {
       setMsg({ text: err instanceof Error ? err.message : 'Failed saving event', type: 'error' });
@@ -274,10 +316,25 @@ export function EventManager() {
                         type="button"
                         className={`btn btn-sm ${ev.expose_in_chronicles ? 'btn-primary' : ''}`}
                         onClick={async () => {
+                          const enabling = !ev.expose_in_chronicles;
                           await upsertEvent({
                             id: ev.id,
-                            expose_in_chronicles: !ev.expose_in_chronicles,
+                            expose_in_chronicles: enabling,
                           });
+                          if (enabling) {
+                            const backfill = await runEventChroniclesBackfill(ev.id);
+                            if (backfill.extractedTotal > 0) {
+                              setMsg({
+                                text: `Enabled Chronicles for "${ev.name}" and extracted ${backfill.extractedTotal} existing submission(s).`,
+                                type: 'success',
+                              });
+                            } else if (backfill.error) {
+                              setMsg({
+                                text: `Enabled Chronicles for "${ev.name}". Note: ${backfill.error}`,
+                                type: 'success',
+                              });
+                            }
+                          }
                           await refreshEvents();
                         }}
                       >

@@ -99,6 +99,7 @@ interface SandboxState {
     reopen_reason: string | null;
     original_filename: string;
     file_size_bytes: number;
+    extraction_version?: number;
     structured_content: JudgeSubmissionItem['structured_content'];
     structured_status: JudgeSubmissionItem['structured_status'];
   }>;
@@ -330,6 +331,25 @@ function createInitialState(): SandboxState {
       finalist_selected_at: new Date().toISOString(),
       finalist_selection_method: 'group_range',
       finalist_note: 'Demo shortlisted finalist (draft until admin publishes)',
+      team_id: 'TEAM-01',
+      team_name: 'NeuroVanguard',
+      team_role: 'Leader',
+      team_members: [
+        {
+          full_name: 'Adithya Delegate',
+          email: 'delegate@kriti2027.local',
+          college: 'Kakatiya Medical College',
+          department: 'Psychiatry',
+          role: 'Leader',
+        },
+        {
+          full_name: 'Sneha Reddy',
+          email: 'sneha.reddy@medical.edu',
+          college: 'Kakatiya Medical College',
+          department: 'Community Medicine',
+          role: 'Member',
+        },
+      ],
       events: events[0],
     },
     {
@@ -1451,6 +1471,10 @@ export const localSandbox = {
           phone: p.phone,
           college: p.college,
           department: s.department ?? normalizeDepartment(p.department) ?? p.department,
+          team_id: reg?.team_id ?? null,
+          team_name: reg?.team_name ?? null,
+          team_role: reg?.team_role ?? null,
+          team_members: reg?.team_members ?? null,
           blind_code: s.blind_code,
           title: s.title,
           status: s.status,
@@ -1723,6 +1747,9 @@ export const localSandbox = {
       participant_email: item.p.email,
       college: item.p.college,
       department: item.s.department ?? normalizeDepartment(item.p.department) ?? item.p.department,
+      team_id: item.reg?.team_id ?? null,
+      team_name: item.reg?.team_name ?? null,
+      team_members: item.reg?.team_members ?? null,
       blind_code: item.s.blind_code,
       title: item.s.title,
       submission_status: item.s.status,
@@ -1761,6 +1788,9 @@ export const localSandbox = {
       })
       .map((s) => {
         const p = state.profiles.find((pr) => pr.id === s.participant_id)!;
+        const reg = state.registrations.find(
+          (r) => r.event_id === s.event_id && r.profile_id === s.participant_id,
+        );
         return {
           submission_id: s.id,
           event_id: s.event_id,
@@ -1770,6 +1800,9 @@ export const localSandbox = {
           participant_email: p?.email ?? '',
           college: p?.college ?? null,
           department: s.department ?? normalizeDepartment(p?.department) ?? p?.department ?? null,
+          team_id: reg?.team_id ?? null,
+          team_name: reg?.team_name ?? null,
+          team_members: reg?.team_members ?? null,
           blind_code: s.blind_code,
           title: s.title,
           submitted_at: s.submitted_at,
@@ -1779,22 +1812,43 @@ export const localSandbox = {
           extracted_media: null,
           structured_status: s.structured_status,
           structured_error: null,
+          extraction_version: s.extraction_version ?? 2,
         };
       });
   },
 
-  extractChroniclesForSubmission(submissionId: string) {
+  extractChroniclesForSubmission(submissionId: string, force = false) {
     const s = state.submissions.find((x) => x.id === submissionId);
     if (s) {
       s.structured_status = 'ready';
-      s.structured_content = s.structured_content ?? [
-        {
-          type: 'paragraph',
-          index: 0,
-          text: `Extracted clean plain text for "${s.title}" (${s.original_filename}).`,
-        },
-      ];
+      s.extraction_version = 2;
+      if (force || !s.structured_content) {
+        s.structured_content = [
+          {
+            type: 'paragraph',
+            index: 0,
+            text: `Extracted clean plain text for "${s.title}" (${s.original_filename}).`,
+          },
+        ];
+      }
     }
+  },
+
+  extractChroniclesForEvent(eventId: string, force = false) {
+    const targets = state.submissions.filter(
+      (s) =>
+        s.event_id === eventId &&
+        (force || s.structured_status !== 'ready' || !s.structured_content),
+    );
+    for (const s of targets) {
+      this.extractChroniclesForSubmission(s.id, force);
+    }
+    return {
+      processedCount: targets.length,
+      extractedCount: targets.length,
+      failedCount: 0,
+      remainingCount: 0,
+    };
   },
 
   adminEditEvaluation(params: {
@@ -2095,10 +2149,21 @@ export const localSandbox = {
             finalist_selected_at: null,
             finalist_selection_method: null,
             finalist_note: null,
+            team_id: row.teamId ?? null,
+            team_name: row.teamName ?? null,
+            team_role: row.teamRole ?? null,
+            team_members: row.teamMembers
+              ? row.teamMembers.map((m) => ({ full_name: m.full_name, email: m.email }))
+              : row.teamName
+                ? [{ full_name: row.fullName, email: cleanEmail, role: row.teamRole ?? null }]
+                : null,
             events: state.events.find((e) => e.id === evId),
           });
         } else {
           exists.status = 'active';
+          if (row.teamId !== undefined) exists.team_id = row.teamId || null;
+          if (row.teamName !== undefined) exists.team_name = row.teamName || null;
+          if (row.teamRole !== undefined) exists.team_role = row.teamRole || null;
         }
         activated++;
       }
@@ -2217,23 +2282,6 @@ export const localSandbox = {
       }
     }
 
-    for (const n of state.storageOverview.nodes) {
-      if (
-        n.provider_type === 'google_drive' &&
-        n.is_active &&
-        n.bucket_or_folder_id &&
-        !seen.has(n.bucket_or_folder_id)
-      ) {
-        seen.add(n.bucket_or_folder_id);
-        folders.push({
-          folder_id: n.bucket_or_folder_id,
-          label: `${n.node_name} (Root Folder)`,
-          scope: 'storage_root',
-          node_name: n.node_name,
-        });
-      }
-    }
-
     return folders;
   },
 
@@ -2298,6 +2346,10 @@ export const localSandbox = {
           phone: '+91 9876543210',
           college: 'AIIMS Nagpur',
           department: 'General Medicine',
+          teamId: 'TM-101',
+          teamName: 'Pulse Innovators',
+          teamRole: 'Leader',
+          teamMembersSummary: 'Dr. Kavya Nair, Rohan Deshmukh',
         },
         {
           fullName: 'Rohan Deshmukh',
@@ -2305,6 +2357,10 @@ export const localSandbox = {
           matchedEventNames: [targetEvent],
           college: 'KIMS Karad',
           department: 'Community Medicine',
+          teamId: 'TM-101',
+          teamName: 'Pulse Innovators',
+          teamRole: 'Member',
+          teamMembersSummary: 'Dr. Kavya Nair, Rohan Deshmukh',
         },
       ],
       unknownEventNames: [],
@@ -2328,10 +2384,15 @@ export const localSandbox = {
         rawEvents: r.matchedEventNames,
         matchedEventIds: evIds,
         matchedEventNames: r.matchedEventNames,
-        unknownEvents: [],
         phone: r.phone,
         college: r.college,
         department: r.department,
+        teamId: r.teamId,
+        teamName: r.teamName,
+        teamRole: r.teamRole,
+        teamMembers: r.teamMembersSummary
+          ? r.teamMembersSummary.split(',').map((m) => ({ full_name: m.trim(), email: '' }))
+          : undefined,
       };
     });
     const res = this.runParticipantImport({

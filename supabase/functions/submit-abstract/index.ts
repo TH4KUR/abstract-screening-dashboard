@@ -374,6 +374,7 @@ Deno.serve(async (req) => {
       extracted_media: extractedMedia,
       structured_status: structuredStatus,
       structured_error: structuredError,
+      extraction_version: structuredStatus === 'ready' ? 2 : 1,
       is_current: true,
     });
 

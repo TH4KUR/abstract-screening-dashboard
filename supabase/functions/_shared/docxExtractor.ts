@@ -1,4 +1,10 @@
 import JSZip from 'npm:jszip@3.10.1';
+import {
+  groupRawDocumentItems,
+  ListBlockNode,
+  ListType,
+  parseWordNumberingXml,
+} from './listGrouping.ts';
 
 export interface ExtractedParagraphBlock {
   type: 'paragraph';
@@ -21,6 +27,7 @@ export interface ExtractedImageDescriptor {
 export interface DocxExtractionResult {
   blocks: Array<
     | ExtractedParagraphBlock
+    | ListBlockNode
     | {
         type: 'image';
         index: number;
@@ -117,16 +124,48 @@ export async function extractDocxStructuredContent(docxBytes: Uint8Array): Promi
     }
   }
 
-  const blocks: DocxExtractionResult['blocks'] = [];
+  const numberingXml = await zip.file('word/numbering.xml')?.async('string');
+  const numberingMap = parseWordNumberingXml(numberingXml);
+
+  const rawItems: Array<
+    | {
+        kind: 'paragraph';
+        text: string;
+        style?: string;
+        xmlListType?: ListType | null;
+        xmlLevel?: number;
+      }
+    | {
+        kind: 'image';
+        image: {
+          filename: string;
+          mimeType: string;
+          width: number | null;
+          height: number | null;
+        };
+      }
+  > = [];
   const images: ExtractedImageDescriptor[] = [];
   const seenMedia = new Set<string>();
-  let blockIdx = 0;
 
   // Walk paragraphs in exact document order
   const pMatches = docXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
   for (const pXml of pMatches) {
     const styleMatch = pXml.match(/<w:pStyle\b[^>]*w:val="([^"]+)"/);
     const style = styleMatch?.[1];
+    const numIdMatch = pXml.match(/<w:numId\b[^>]*w:val="([^"]+)"/);
+    const ilvlMatch = pXml.match(/<w:ilvl\b[^>]*w:val="(\d+)"/);
+
+    let xmlListType: ListType | null = null;
+    const xmlLevel = ilvlMatch ? Number(ilvlMatch[1]) : 0;
+    if (numIdMatch && numIdMatch[1] !== '0') {
+      const levelFormats = numberingMap.get(numIdMatch[1]);
+      xmlListType = levelFormats?.get(xmlLevel) ?? levelFormats?.get(0) ?? 'bullet';
+    } else if (style) {
+      const lowerStyle = style.toLowerCase();
+      if (lowerStyle.includes('listbullet')) xmlListType = 'bullet';
+      else if (lowerStyle.includes('listnumber')) xmlListType = 'ordered';
+    }
 
     // Extract clean paragraph text (joining runs, treating tabs as spaces, collapsing artificial breaks)
     const tokenRegex = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<w:br\b[^>]*\/>/g;
@@ -144,11 +183,12 @@ export async function extractDocxStructuredContent(docxBytes: Uint8Array): Promi
 
     const cleanText = textBuf.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     if (cleanText.length > 0) {
-      blocks.push({
-        type: 'paragraph',
-        index: blockIdx++,
+      rawItems.push({
+        kind: 'paragraph',
         text: cleanText,
         style,
+        xmlListType,
+        xmlLevel,
       });
     }
 
@@ -189,17 +229,18 @@ export async function extractDocxStructuredContent(docxBytes: Uint8Array): Promi
         });
       }
 
-      blocks.push({
-        type: 'image',
-        index: blockIdx++,
-        filename,
-        mimeType,
-        width: dims.width,
-        height: dims.height,
+      rawItems.push({
+        kind: 'image',
+        image: {
+          filename,
+          mimeType,
+          width: dims.width,
+          height: dims.height,
+        },
       });
     }
   }
 
-  return { blocks, images };
+  return { blocks: groupRawDocumentItems(rawItems), images };
 }
 

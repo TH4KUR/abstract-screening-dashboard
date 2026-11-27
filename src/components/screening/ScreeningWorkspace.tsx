@@ -129,7 +129,7 @@ export function ScreeningWorkspace() {
         const tq = items as TeamHeadSubmissionItem[];
         setTeamHeadQueue(tq);
         setJudgeQueue([]);
-        setTeamHeadDriveFolders(driveFolders);
+        setTeamHeadDriveFolders(driveFolders.filter((folder) => folder.scope === 'event_round'));
         const targetSubId = searchParams.get('submissionId');
         if (targetSubId) {
           const matchedIdx = tq.findIndex((i) => i.submission_id === targetSubId);
@@ -557,6 +557,16 @@ export function ScreeningWorkspace() {
                     <span>
                       <strong style={{ color: 'var(--text)' }}>Dept:</strong>{' '}
                       {currentItem.department}
+                    </span>
+                  )}
+                  {(currentItem.team_name ||
+                    (currentItem.team_members && currentItem.team_members.length > 0)) && (
+                    <span>
+                      <strong style={{ color: 'var(--text)' }}>Team:</strong>{' '}
+                      {currentItem.team_name || 'Assigned Team'}
+                      {currentItem.team_members && currentItem.team_members.length > 0
+                        ? ` (${currentItem.team_members.map((m) => m.full_name).filter(Boolean).join(', ')})`
+                        : ''}
                     </span>
                   )}
                   {currentItem.drive_folder_id && (

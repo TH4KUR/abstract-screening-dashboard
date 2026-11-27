@@ -1,65 +1,73 @@
-# Complete Production Deployment & Environment Variable Guide
+# Clean-Slate Production Deployment & Beginner Setup Guide
 
-This guide covers everything needed to deploy the **Centralised Multi-Event Abstract Submission, Screening & Judging Platform** (`KRITI Central`) from scratch: prerequisites, every frontend & backend environment variable (including exact UI locations), ordered SQL migrations, Google OAuth setup, dedicated Gmail Google Drive storage nodes, Edge Function deployment, and frontend hosting.
+This guide walks you step by step through deploying the **Centralised Multi-Event Abstract Submission, Screening & Judging Platform** (`KRITI Central`) from a **completely clean slate**—assuming you have no existing database, cloud project, or hosting setup yet.
 
----
-
-## 1. Prerequisites
-
-- **Node.js `20.x+`** & `npm`
-- **Supabase CLI** (`npm install -g supabase` or `npx supabase`) & a Supabase account
-- **Google Cloud Console** account (for Google OAuth login & Google Drive API v3)
-- **Dedicated Gmail accounts** (`@gmail.com`) for storage nodes (e.g., Node A + optional standby Node B). Standard GCP Service Accounts have **0 GB** Drive quota on personal Gmail accounts, so the platform uses OAuth 2.0 Refresh Tokens tied to dedicated storage Gmail accounts.
-- **Frontend host** (Vercel, Cloudflare Pages, or Netlify)
+> **Looking for how database migrations or future code updates work?** Those are covered at the **end of this guide** in [Section 10: Database Migrations, Upgrades & Troubleshooting](#10-database-migrations-upgrades--troubleshooting). Start with Step 1 below if you are setting this up for the first time.
 
 ---
 
-## 2. Complete Environment Variables & Secrets Inventory
+## Plain-English Overview: What Are You Connecting?
 
-> **Security Rule:** Variables starting with `VITE_` are compiled into the browser bundle. **NEVER** prefix `SUPABASE_SERVICE_ROLE_KEY`, `GOOGLE_OAUTH_CLIENT_SECRET`, or `STORAGE_*_DRIVE_REFRESH_TOKEN` with `VITE_`.
+Your platform runs across three connected pieces:
 
-### 2.1 Frontend Public Variables (`.env.local` / Hosting Dashboard)
-
-| Variable | Required | Purpose | Where to Find It |
-| :--- | :--- | :--- | :--- |
-| `VITE_SUPABASE_URL` | **Yes** | Primary Supabase API endpoint (`https://<project-ref>.supabase.co`) | **Supabase Dashboard → Project Settings → Data API** (Project URL) or **Home → Connect** |
-| `VITE_SUPABASE_ANON_KEY` | **Yes** | Public anonymous/publishable key (`anon` / `sb_publishable_...`) | **Supabase Dashboard → Project Settings → API Keys** (`anon` / `public` key) |
-| `VITE_LOCAL_TEST_BYPASS` | No (`false` in prod) | Enables local UI persona switcher in dev mode only (`import.meta.env.DEV` enforced) | Always set `false` (or omit) in production builds |
-
-### 2.2 Supabase Auto-Injected Backend Variables (No Manual Setup Needed)
-
-Supabase automatically provides these inside every deployed Edge Function runtime:
-- `SUPABASE_URL` — Primary project URL
-- `SUPABASE_SERVICE_ROLE_KEY` — Privileged service key used by Edge Functions (`verify-access`, `submit-abstract`, `update-finalists`, `import-participants`, `sync-external-delegates`, `storage-admin`, `reopen-submission`, `submit-debate-video`, `extract-chronicles`)
-
-### 2.3 Backend Edge Function Secrets (`supabase secrets set`)
-
-| Secret Name | Required | Purpose | Where to Find / Generate It |
-| :--- | :--- | :--- | :--- |
-| `INITIAL_ADMIN_EMAILS` | **Yes** | Comma-separated lowercase bootstrap admin emails (`a@b.com,c@d.com`) that auto-provision `is_platform_admin = true` on first Google login | Your organizer/admin Google email(s) |
-| `ALLOWED_ORIGINS` | Recommended | Comma-separated production browser origins (`https://abstracts.kriti.org,http://localhost:5173`) to restrict Edge Function CORS (`*` if omitted) | Your deployed frontend URL(s) |
-| `GOOGLE_OAUTH_CLIENT_ID` | **Yes** (for Drive upload/extract) | OAuth 2.0 Client ID used to mint short-lived Drive access tokens from refresh tokens | **Google Cloud Console → APIs & Services → Credentials → OAuth 2.0 Client IDs → Client ID** |
-| `GOOGLE_OAUTH_CLIENT_SECRET` | **Yes** (for Drive upload/extract) | Paired OAuth 2.0 Client Secret | **Google Cloud Console → APIs & Services → Credentials → OAuth 2.0 Client IDs → Client secret** |
-| `STORAGE_NODE_A_DRIVE_REFRESH_TOKEN` | **Yes** (for Document uploads) | Long-lived OAuth 2.0 refresh token authorized by the Node A Gmail account | **Google OAuth Playground** (`https://developers.google.com/oauthplayground`) — see Step 6 |
-| `STORAGE_NODE_A_DRIVE_FOLDER_ID` | Recommended | Fallback root Google Drive folder ID for Node A (also editable in **Admin → Storage Nodes**) | Open destination Drive folder in browser → copy ID after `/folders/` in URL |
-| `STORAGE_NODE_B_DRIVE_REFRESH_TOKEN` | Optional | Standby Node B OAuth refresh token when scaling beyond 15 GB | Repeat Step 6 signed in as Node B Gmail |
-| `STORAGE_NODE_B_DRIVE_FOLDER_ID` | Optional | Standby Node B Drive folder ID | Copy folder ID after `/folders/` in Node B Drive URL |
-| `GOOGLE_DRIVE_API_KEY` | Optional | Read-only fallback key for checking public Debate Video metadata if Node A OAuth client is absent | **Google Cloud Console → APIs & Services → Credentials → Create Credentials → API Key** (restrict to Google Drive API) |
-| `STORAGE_<NODE_KEY>_URL` & `STORAGE_<NODE_KEY>_SERVICE_ROLE_KEY` | Only if using a Supabase Storage node (`provider_type = 'supabase'`) | External/secondary Supabase Storage project URL & service role key | Target Supabase Storage project's **Project Settings → API Keys** |
-| `EXTERNAL_DELEGATES_SUPABASE_SERVICE_KEY` *(or custom `secret_env_key`)* | Optional (if connecting external delegate DB) | Service role key of an external Supabase project storing existing delegate registrations | External Supabase project's **Project Settings → API Keys** |
+1. **Supabase (Backend & Database):** Stores events, delegate registrations, rubrics, scores, and audit logs; handles "Sign in with Google"; and runs 9 secure server-side Edge Functions.
+2. **Google Cloud & Storage Gmail Account(s):** Lets users sign in with their Google account, and stores uploaded delegate abstract files cleanly inside folders (`Prelims/<Event Name>/` and `Finals/<Event Name>/`) on a dedicated Storage Gmail's Google Drive.
+3. **Vercel / Netlify / Cloudflare Pages (Website Host):** Serves the React web app URL that delegates, judges, team heads, and admins open in their browser.
 
 ---
 
-## 3. Step 1 — Create Primary Supabase Project & Run Migrations (0001–0010)
+## Before You Begin: Checklist & Security Rule
 
-1. In [Supabase Dashboard](https://supabase.com/dashboard), click **New Project** and choose a region close to your users.
-2. Link your local workspace via CLI:
-   ```bash
-   npx supabase login
-   npx supabase link --project-ref <YOUR_PROJECT_REF>
-   ```
-   *(Where is `<YOUR_PROJECT_REF>`? It is the 20-character ID in `https://supabase.com/dashboard/project/<YOUR_PROJECT_REF>`, also shown in **Project Settings → General → Reference ID**.)*
-3. Apply all **10 SQL migrations** in exact numeric order (`supabase db push` does this automatically, or paste each file in order in **SQL Editor**):
+Make sure you have:
+- **Node.js `20.x` or newer** and a terminal/command prompt
+- A copy of this repository on GitHub (or locally on your machine)
+- A free **Supabase** account ([supabase.com](https://supabase.com))
+- A **Google Cloud Console** account ([console.cloud.google.com](https://console.cloud.google.com))
+- **One dedicated `@gmail.com` account** created purely to store uploaded abstract files in Google Drive (e.g., `kriti.storage.nodea@gmail.com`)
+- A **Vercel**, **Netlify**, or **Cloudflare Pages** account for hosting the website
+
+> **Golden Security Rule (Public Keys vs Private Secrets):**
+> - Any variable starting with `VITE_` gets bundled into browser JavaScript—anyone visiting your website can see it. **Only `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `VITE_LOCAL_TEST_BYPASS` use `VITE_`.**
+> - **Never** put `SUPABASE_SERVICE_ROLE_KEY`, `GOOGLE_OAUTH_CLIENT_SECRET`, or Google Drive refresh tokens into `.env.local` or Vercel/Netlify environment variables. Those belong **exclusively in Supabase Edge Function Secrets** (Step 6).
+
+---
+
+## Step 1 — Create a Brand-New Supabase Project & Find Your Public Keys
+
+1. Sign in to [supabase.com/dashboard](https://supabase.com/dashboard) and click **New Project**.
+2. Pick your organization, give it a name (e.g., `kriti-abstract-platform`), generate/save a strong Database Password, choose a region close to your users, and click **Create new project**. Wait ~2 minutes for provisioning.
+3. Locate and note down these **3 values** inside your Supabase Dashboard:
+
+| What You Need | Where to Click in Supabase Dashboard | What It Looks Like |
+| :--- | :--- | :--- |
+| **Project Reference ID** (`<YOUR_PROJECT_REF>`) | **Project Settings** *(gear icon, bottom-left sidebar)* → **General** → **Reference ID** *(also the 20-letter ID in your browser URL `supabase.com/dashboard/project/<id>`)* | `abcdefghijklmnopqrst` |
+| **`VITE_SUPABASE_URL`** | **Project Settings** → **Data API** → **Project URL** *(or click **Connect** in top bar)* | `https://abcdefghijklmnopqrst.supabase.co` |
+| **`VITE_SUPABASE_ANON_KEY`** | **Project Settings** → **API Keys** → copy the **`anon`** / **`public`** key *(or `sb_publishable_...`)* | Long JWT / `sb_publishable_...` string |
+
+*(Note: On **Project Settings → API Keys** you will also see a **`service_role` (`secret`)** key. You do **not** need to copy that into Edge Functions or the frontend—Supabase automatically injects `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` inside your backend Edge Functions.)*
+
+---
+
+## Step 2 — Set Up the Database Tables in Supabase (Clean Slate)
+
+Pick **either** Option A (faster, via terminal) **or** Option B (click-and-paste inside the Supabase website—no CLI install required).
+
+### Option A — Automated Setup via Terminal (Supabase CLI)
+
+From the root folder of this project, run:
+```bash
+npx supabase login
+npx supabase link --project-ref <YOUR_PROJECT_REF>
+npx supabase db push --remote
+```
+When asked for your database password, enter the Database Password you created in Step 1. Passing `--remote` tells the Supabase CLI to apply the schema to your linked cloud Supabase project instead of a local Docker database. Running `supabase db push --remote` automatically executes all 12 schema files (`0001` through `0012`) in order.
+
+Then open **Supabase Dashboard → SQL Editor → New Query**, paste the contents of `supabase/seed.sql`, and click **Run** *(this inserts baseline standby rows for Storage Node A and Node B so you can activate Node A in Step 8)*.
+
+### Option B — Manual Setup in Supabase Web Dashboard (No CLI Needed)
+
+1. In Supabase Dashboard left sidebar, click **SQL Editor** → **New query**.
+2. Open each file in `supabase/migrations/` **one by one in exact numeric order (`0001` first, `0011` last)**, paste its SQL into the editor, and click **Run**:
    1. `supabase/migrations/0001_initial_schema.sql`
    2. `supabase/migrations/0002_rls_and_security_functions.sql`
    3. `supabase/migrations/0003_analytics_and_team_head_rpcs.sql`
@@ -70,133 +78,307 @@ Supabase automatically provides these inside every deployed Edge Function runtim
    8. `supabase/migrations/0008_publishable_evaluation_status.sql`
    9. `supabase/migrations/0009_security_and_performance_hardening.sql`
    10. `supabase/migrations/0010_external_delegate_sources.sql`
-4. Run optional baseline storage node seed rows (`node_a` & `node_b` placeholders) in **SQL Editor**:
-   - Paste and execute `supabase/seed.sql`.
+   11. `supabase/migrations/0011_restrict_team_head_drive_folders.sql`
+   12. `supabase/migrations/0012_teams_and_extraction_version.sql`
+3. Finally, run `supabase/seed.sql` in a New Query to create the baseline `node_a` and `node_b` storage slots.
+
+### Verify Database Setup
+Click **Table Editor** in Supabase's left sidebar. You should see tables including `profiles`, `events`, `event_registrations`, `event_roles`, `submissions`, `submission_files`, `evaluations`, `storage_nodes`, `departments`, and `external_delegate_sources`.
 
 ---
 
-## 4. Step 2 — Google Cloud Project & OAuth Setup
+## Step 3 — Set Up Google Cloud (Google Login & Google Drive API)
 
-1. Go to [Google Cloud Console](https://console.cloud.google.com/) and create/select a project.
-2. Enable **Google Drive API**:
-   - **APIs & Services → Library → search "Google Drive API" → Enable**.
-3. Configure **OAuth Consent Screen** (**Google Auth Platform → Branding / Audience**):
-   - User Type: **External**.
-   - App name, user support email, developer contact email -> Save.
-   - **CRITICAL:** Publish the app status to **In Production** (**Audience → Publish App**). In **Testing** mode, OAuth refresh tokens expire every **7 days**, which would break Storage Node Drive uploads mid-event. You do **not** need Google verification just to authorize your own storage Gmail accounts (`node_a`/`node_b`).
-4. Create **OAuth 2.0 Client ID** (**Google Auth Platform → Clients / Credentials → Create OAuth client ID → Web application**):
-   - Add the following **Authorised redirect URIs**:
-     - `https://<YOUR_PROJECT_REF>.supabase.co/auth/v1/callback` *(for Supabase Google Sign-In)*
-     - `https://developers.google.com/oauthplayground` *(temporarily, to mint Node A/B refresh tokens)*
-   - Copy **Client ID** and **Client Secret** — you will use them in both Supabase Auth and `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET`.
-5. *(Optional)* Create an API key for `GOOGLE_DRIVE_API_KEY`:
-   - **Credentials → Create Credentials → API Key** → Edit Key → **API restrictions → Restrict key → Google Drive API**.
-
----
-
-## 5. Step 3 — Enable Google Auth in Supabase
-
-1. In **Supabase Dashboard → Authentication → Sign In / Providers → Google**:
-   - Toggle **Enable Sign in with Google** ON.
-   - Paste your **Google Client ID** and **Google Client Secret**.
-   - Copy the **Callback URL** shown there to double-check it matches Step 4 (`https://<YOUR_PROJECT_REF>.supabase.co/auth/v1/callback`).
-2. In **Supabase Dashboard → Authentication → URL Configuration**:
-   - **Site URL:** Your production frontend URL (e.g., `https://kriti.yourcollege.org`).
-   - **Additional Redirect URLs:** Add:
-     - `https://kriti.yourcollege.org/**`
-     - `http://localhost:5173/**` *(for local development)*
+1. Open [console.cloud.google.com](https://console.cloud.google.com/) and create a new project (e.g., `KRITI Abstract Platform`) or select an existing one.
+2. **Enable Google Drive API:**
+   - Top search bar or left menu → **APIs & Services → Library**.
+   - Search **`Google Drive API`**, open it, and click **Enable**.
+3. **Configure OAuth Consent Screen:**
+   - Go to **Google Auth Platform → Branding** *(or **APIs & Services → OAuth consent screen**)*.
+   - Fill in **App name** (e.g., `KRITI Abstract Platform`), **User support email**, and **Developer contact email**, then Save.
+   - Open **Audience** → ensure User Type is **External**, then click **Publish App** so **Publishing status** reads **`In production`**.
+   > **CRITICAL WARNING:** Do **NOT** leave Publishing status in `Testing`. In `Testing` mode, Google automatically expires OAuth Refresh Tokens every **7 days**, which will break file uploads mid-event. You do **not** need to submit for Google app verification just to authorize your own Storage Node Gmail account.
+4. **Create OAuth Client ID & Secret:**
+   - Go to **Google Auth Platform → Clients** *(or **Credentials → + Create Credentials → OAuth client ID**)*.
+   - Choose **Application type: Web application**.
+   - Under **Authorised redirect URIs**, add both of these exact URLs:
+     1. `https://<YOUR_PROJECT_REF>.supabase.co/auth/v1/callback` *(used by Supabase for user login)*
+     2. `https://developers.google.com/oauthplayground` *(temporary—used once in Step 5 to generate your storage token)*
+   - Click **Create**, then copy and safely store:
+     - **Client ID** → this is your `GOOGLE_OAUTH_CLIENT_ID`
+     - **Client Secret** → this is your `GOOGLE_OAUTH_CLIENT_SECRET`
+5. *(Optional — only needed if your event uses Debate Video links without Node A configured)*:
+   - Go to **APIs & Services → Credentials → + Create Credentials → API Key**.
+   - Click **Edit API Key** → under **API restrictions**, restrict it to **Google Drive API**.
+   - Copy this key as `GOOGLE_DRIVE_API_KEY`.
 
 ---
 
-## 6. Step 4 — Provision Dedicated Gmail Drive Storage Nodes (Node A & Node B)
+## Step 4 — Turn On "Sign in with Google" Inside Supabase
 
-For **Node A** (and optionally **Node B**):
-1. Sign into Google Drive with your dedicated storage Gmail account (e.g., `kriti.storage.nodea@gmail.com`).
-2. Create a folder (e.g., `KRITI_Platform_Storage_NodeA`) and open it. Copy the Folder ID from the URL (`https://drive.google.com/drive/folders/<FOLDER_ID>`).
-3. Open [Google OAuth 2.0 Playground](https://developers.google.com/oauthplayground):
-   - Click the **Settings gear icon** (top-right) → check **Use your own OAuth credentials**.
-   - Enter your `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`.
-4. In Step 1 (left panel), enter scope:
-   - `https://www.googleapis.com/auth/drive` *(allows upload, `anyone` view-only permissions, and Drive quota checks via `about.get`)*
-   - Click **Authorize APIs** and sign in with your **Storage Node A Gmail** (`kriti.storage.nodea@gmail.com`). If a "Google hasn't verified this app" screen appears, click **Advanced → Go to <App> (unsafe)** (safe because you own the GCP app).
-5. In Step 2, click **Exchange authorization code for tokens** and copy the **Refresh token** (`STORAGE_NODE_A_DRIVE_REFRESH_TOKEN`).
-6. *(Recommended after generating tokens)* Remove `https://developers.google.com/oauthplayground` from your GCP OAuth Client's Authorised redirect URIs.
+1. Open your **Supabase Dashboard → Authentication** (left sidebar) → **Sign In / Providers**.
+2. Click **Google**, toggle **Enable Sign in with Google** ON.
+3. Paste the **Client ID** (`GOOGLE_OAUTH_CLIENT_ID`) and **Client Secret** (`GOOGLE_OAUTH_CLIENT_SECRET`) from Step 3, then click **Save**.
+   *(Double-check that the **Callback URL** displayed on that screen matches `https://<YOUR_PROJECT_REF>.supabase.co/auth/v1/callback`.)*
+4. Go to **Authentication → URL Configuration**:
+   - **Site URL:** If testing locally first, enter `http://localhost:5173`. (Once you deploy to Vercel/Netlify in Step 7, come back and change this to your live `https://...` URL.)
+   - **Redirect URLs → Add URL:** Add `http://localhost:5173/**` (and later your live `https://your-site.vercel.app/**`). Click **Save**.
 
 ---
 
-## 7. Step 5 — Set Edge Function Secrets & Deploy All 9 Functions
+## Step 5 — Set Up Your Storage Gmail Folder & Mint the Google Drive Refresh Token
 
-1. Set secrets via Supabase CLI (replace placeholder values):
+Because free GCP Service Accounts have **0 GB** of Google Drive storage quota on `@gmail.com` accounts, the platform uploads abstracts into a folder owned by a dedicated Gmail account via an OAuth Refresh Token.
+
+1. **Create a Drive Folder:**
+   - Sign in to [drive.google.com](https://drive.google.com/) using your dedicated **Storage Node A Gmail** (e.g., `kriti.storage.nodea@gmail.com`).
+   - Click **+ New → New folder**, name it (e.g., `KRITI_Platform_Storage_NodeA`), and open it.
+   - Look at your browser's address bar (`https://drive.google.com/drive/folders/1AbCdEf...`). Copy everything after `/folders/` — that is your **`STORAGE_NODE_A_DRIVE_FOLDER_ID`**.
+   - *(Leave this Gmail signed in in your browser for the next step.)*
+2. **Generate the Refresh Token in OAuth Playground:**
+   - Open [developers.google.com/oauthplayground](https://developers.google.com/oauthplayground).
+   - Click the **Settings gear icon** (top-right corner) → check **Use your own OAuth credentials**.
+   - Paste your **`GOOGLE_OAUTH_CLIENT_ID`** and **`GOOGLE_OAUTH_CLIENT_SECRET`** from Step 3, then close Settings.
+   - In **Step 1 (Select & authorize APIs)** on the left, scroll to the bottom input box labeled **"Input your own scopes"** and type:
+     ```text
+     https://www.googleapis.com/auth/drive
+     ```
+     *(Using full `drive` scope allows both file/folder creation and reading remaining Drive free quota via `about.get`.)*
+   - Click **Authorize APIs**. When Google asks you to sign in, choose your **Storage Node A Gmail** (`kriti.storage.nodea@gmail.com`).
+     *(If Google shows "Google hasn't verified this app", click **Advanced → Go to <Your App Name> (unsafe)** — this is normal and safe because you own the GCP project and are authorizing your own storage account.)*
+   - In **Step 2 (Exchange authorization code for tokens)**, click **Exchange authorization code for tokens**.
+   - Copy the **Refresh token** value (usually starts with `1//0...`) — that is your **`STORAGE_NODE_A_DRIVE_REFRESH_TOKEN`**.
+3. **Clean Up (Recommended):**
+   - Return to Google Cloud Console (**Google Auth Platform → Clients → your Web client**) and remove `https://developers.google.com/oauthplayground` from Authorised redirect URIs.
+
+*(Optional extras you can configure later if needed: repeat Step 5 with a second Gmail for standby **Node B** using `STORAGE_NODE_B_DRIVE_REFRESH_TOKEN` + `STORAGE_NODE_B_DRIVE_FOLDER_ID`, or check [docs/google-drive-node-setup.md](./google-drive-node-setup.md).)*
+
+---
+
+## Step 6 — Upload Backend Secrets & Deploy All 9 Supabase Edge Functions
+
+In your terminal (inside this project folder), set your backend secrets on Supabase. These are encrypted and stored inside Supabase, completely invisible to browsers:
+
+```bash
+npx supabase secrets set \
+  INITIAL_ADMIN_EMAILS="your.admin.email@gmail.com,co.admin@college.edu" \
+  ALLOWED_ORIGINS="http://localhost:5173" \
+  GOOGLE_OAUTH_CLIENT_ID="paste-client-id-from-step-3" \
+  GOOGLE_OAUTH_CLIENT_SECRET="paste-client-secret-from-step-3" \
+  GOOGLE_DRIVE_API_KEY="optional-api-key-or-omit" \
+  STORAGE_NODE_A_DRIVE_REFRESH_TOKEN="paste-refresh-token-from-step-5" \
+  STORAGE_NODE_A_DRIVE_FOLDER_ID="paste-folder-id-from-step-5"
+```
+
+- **`INITIAL_ADMIN_EMAILS`**: Comma-separated lowercase Google email(s) of people who should automatically receive **Platform Admin** access the first time they sign in.
+- **`ALLOWED_ORIGINS`**: Comma-separated browser URLs allowed to call your Edge Functions. We start with `http://localhost:5173` and add your live domain in Step 7. *(You can always verify configured secret names later in **Supabase Dashboard → Edge Functions → Secrets**.)*
+- *(Optional: If using the **Connect Existing Supabase Delegate Table** feature against an external Supabase project, also set `EXTERNAL_DELEGATES_SUPABASE_SERVICE_KEY="that-projects-service-role-key"`.)*
+
+Now deploy all **9 Edge Functions** in one command (pass `--use-api` so Supabase bundles them on its servers without needing Docker installed/running locally):
+```bash
+npx supabase functions deploy --use-api
+```
+*(Or deploy individually with `--use-api`: `verify-access`, `import-participants`, `sync-external-delegates`, `submit-abstract`, `submit-debate-video`, `update-finalists`, `reopen-submission`, `storage-admin`, `extract-chronicles`.)*
+
+All 9 functions are configured in `supabase/config.toml` with `verify_jwt = true`. In **Supabase Dashboard → Edge Functions**, you should see all 9 listed, along with a **Logs** tab on each function for debugging.
+
+---
+
+## Step 7 — Run Locally & Deploy the Website Frontend
+
+### 7A. Test Locally First (Recommended)
+
+1. In the project root, copy `.env.example` to `.env.local`:
    ```bash
-   npx supabase secrets set \
-     INITIAL_ADMIN_EMAILS="admin1@gmail.com,admin2@college.edu" \
-     GOOGLE_OAUTH_CLIENT_ID="your-client-id.apps.googleusercontent.com" \
-     GOOGLE_OAUTH_CLIENT_SECRET="your-client-secret" \
-     GOOGLE_DRIVE_API_KEY="your-optional-api-key" \
-     STORAGE_NODE_A_DRIVE_REFRESH_TOKEN="1//0g..." \
-     STORAGE_NODE_A_DRIVE_FOLDER_ID="1AbCdEf..."
+   cp .env.example .env.local
    ```
-   *(If provisioning Node B as standby, also set `STORAGE_NODE_B_DRIVE_REFRESH_TOKEN` and `STORAGE_NODE_B_DRIVE_FOLDER_ID`.)*
-
-2. Deploy all **9 Edge Functions** defined in `supabase/functions/` (`supabase/config.toml` sets `verify_jwt = true` for all of them):
+2. Open `.env.local` and fill in your two keys from **Step 1**:
+   ```env
+   VITE_SUPABASE_URL=https://<YOUR_PROJECT_REF>.supabase.co
+   VITE_SUPABASE_ANON_KEY=your-anon-public-key
+   VITE_LOCAL_TEST_BYPASS=false
+   ```
+   *(If you ever want to preview the UI completely offline with fake sample data in dev mode only, set `VITE_LOCAL_TEST_BYPASS=true`—production builds ignore that flag automatically.)*
+3. Install packages and start the local server:
    ```bash
-   npx supabase functions deploy verify-access
-   npx supabase functions deploy import-participants
-   npx supabase functions deploy sync-external-delegates
-   npx supabase functions deploy submit-abstract
-   npx supabase functions deploy submit-debate-video
-   npx supabase functions deploy update-finalists
-   npx supabase functions deploy reopen-submission
-   npx supabase functions deploy storage-admin
-   npx supabase functions deploy extract-chronicles
+   npm install
+   npm run dev
    ```
-   *(Or deploy all at once with `npx supabase functions deploy`.)*
+   Open `http://localhost:5173` in your browser and verify the login screen loads cleanly.
+
+### 7B. Deploy Live to Vercel (or Netlify / Cloudflare Pages)
+
+**Vercel (Recommended — `vercel.json` is already pre-configured with SPA routes & security headers):**
+1. Push your code to your GitHub repository.
+2. Open [vercel.com](https://vercel.com) → **Add New… → Project** → select your repository.
+3. Verify settings:
+   - **Framework Preset:** `Vite`
+   - **Build Command:** `npm run build`
+   - **Output Directory:** `dist`
+4. Open **Environment Variables** and add these exact 3 variables:
+   - `VITE_SUPABASE_URL` = *(your Project URL from Step 1)*
+   - `VITE_SUPABASE_ANON_KEY` = *(your `anon` / `public` key from Step 1)*
+   - `VITE_LOCAL_TEST_BYPASS` = `false`
+5. Click **Deploy** and copy your live website URL (e.g., `https://kriti-abstracts.vercel.app`).
+
+*(Using **Netlify** or **Cloudflare Pages** instead? Use Build Command `npm run build`, Output Directory `dist`, Node `20.x`, and the same 3 environment variables—`public/_redirects` is already included for SPA routing.)*
+
+### 7C. Connect Your Live Website URL Back to Supabase
+
+Once your website URL is live (e.g., `https://kriti-abstracts.vercel.app`):
+1. **Update Supabase Auth URLs:** In **Supabase Dashboard → Authentication → URL Configuration**, set:
+   - **Site URL:** `https://kriti-abstracts.vercel.app`
+   - **Redirect URLs:** Add `https://kriti-abstracts.vercel.app/**` (keep `http://localhost:5173/**` if developing locally).
+2. **Update `ALLOWED_ORIGINS` Secret:** Run in your terminal:
+   ```bash
+   npx supabase secrets set ALLOWED_ORIGINS="https://kriti-abstracts.vercel.app,http://localhost:5173"
+   ```
 
 ---
 
-## 8. Step 6 — Frontend Build, Hosting & Custom Domain / DNS
+## Step 8 — First-Time App Setup & Quick Live Verification
 
-### Build Configuration (Vercel / Cloudflare Pages / Netlify)
-- **Build Command:** `npm run build` (`tsc -b && vite build`)
-- **Output Directory:** `dist`
-- **Node Version:** `20.x`
-- **Environment Variables:**
-  - `VITE_SUPABASE_URL`
-  - `VITE_SUPABASE_ANON_KEY`
-  - `VITE_LOCAL_TEST_BYPASS=false`
-
-### SPA Routing Rewrites (Required for React Router + PWA)
-Ensure all unknown paths rewrite to `/index.html`:
-- **Vercel:** Create `vercel.json` with `{ "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }] }`
-- **Netlify / Cloudflare Pages:** Create `public/_redirects` with `/* /index.html 200` (Cloudflare Pages also auto-serves `index.html` when no `404.html` exists)
-
-*(Note: PWA service worker rules in `vite.config.ts` already enforce `NetworkOnly` for Supabase API/Auth/Functions and Google Drive URLs so private documents and scores are never cached offline.)*
-
-### Custom Domain & DNS
-1. Add your custom domain (e.g., `abstracts.kriti.org`) in your frontend host dashboard and add the `CNAME` / `A` DNS record at your DNS provider.
-2. Update **Supabase Dashboard → Authentication → URL Configuration → Site URL** and **Additional Redirect URLs** to include `https://abstracts.kriti.org/**`.
+1. **First Admin Sign-In:** Visit your live URL and click **Sign in with Google** using an email you listed in `INITIAL_ADMIN_EMAILS`. You will land directly on the **Admin** dashboard.
+2. **Activate Storage Node A:**
+   - Go to **Admin → Storage Nodes**.
+   - Check that the readiness indicators (`OAuth Client`, `Refresh Token`, `Folder ID`) show ready/green.
+   - If using `seed.sql`, edit `Node A` and paste your real Drive Folder ID (`STORAGE_NODE_A_DRIVE_FOLDER_ID`) + storage Gmail address, save, then click **Activate**. *(The server tests Google Drive API access and reads free Drive space live.)*
+3. **Create Events, Rubrics & Add Delegates:**
+   - Create an Event in **Admin → Events** and publish a scoring Rubric.
+   - Add judges/team heads under **Admin → Users & Roles**.
+   - Add participants either in **Admin → Import & Submissions** (Excel/CSV paste or **Connect Existing Supabase Delegate Table**) or in bulk via SQL Editor using [docs/sql-population-guide.md](./sql-population-guide.md).
+4. **3-Minute End-to-End Test:**
+   - Sign in as a registered delegate, upload a test `.docx` abstract with an Abstract Title & Department, and confirm the Zero-PII + Final Submission lock prompt works.
+   - Verify in your Storage Node A Google Drive that it automatically created `Prelims/<Your Event Name>/<Your Abstract Title>.docx`.
+   - Open Judge Screening to confirm the judge sees **no name/email/folder links**, and open Team Head Oversight to confirm the Team Head sees **only that event-round's Drive folder link** (never the root folder).
 
 ---
 
-## 9. Step 7 — Post-Deployment Checklist & Verification
+## 9. Master Environment Variables Cheat Sheet ("Where Everything Lives")
 
-1. **First Admin Sign-In:** Sign in with an email listed in `INITIAL_ADMIN_EMAILS`. Confirm you land on **Admin** (`is_platform_admin = true` auto-created).
-2. **Activate Storage Node A:** Go to **Admin → Storage Nodes**, verify secret readiness indicators are all green (`OAuth Client`, `Refresh Token`, `Folder ID`), paste Node A's real Folder ID if using `seed.sql`, and click **Activate** (verifies Drive connection and free quota live).
-3. **Populate Events & Users:** Either create events in **Admin → Events** + upload Excel/CSV in **Admin → Import**, OR bulk-insert via SQL Editor using [docs/sql-population-guide.md](./sql-population-guide.md).
-4. **End-to-End Smoke Test:**
-   - Upload a test `.docx` abstract as a registered delegate → verify Drive `/preview` renders cleanly and submission locks as `Final submission received`.
-   - Score it as a Judge → confirm Judge View Scores & Admin Rankings work, while Delegate Dashboard still displays `Final submission received` until Admin clicks **Push Shortlist & Evaluation Status**.
-   - Publish shortlist → verify ONLY shortlisted finalists update to `Evaluation completed` + `Shortlisted Finalist`.
+### A. Frontend Variables (`.env.local` locally + Vercel / Netlify / Cloudflare Dashboard)
+
+| Variable | Required | What It Does | Where to Find It |
+| :--- | :--- | :--- | :--- |
+| `VITE_SUPABASE_URL` | **Yes** | Your Supabase API endpoint | Supabase Dashboard → **Project Settings → Data API → Project URL** |
+| `VITE_SUPABASE_ANON_KEY` | **Yes** | Public client API key (`anon` / `sb_publishable_...`) | Supabase Dashboard → **Project Settings → API Keys → `anon` / `public`** |
+| `VITE_LOCAL_TEST_BYPASS` | No | Set `false` in production (only `true` locally to use offline sandbox) | Set manually in hosting dashboard / `.env.local` |
+
+### B. Supabase Auto-Injected Edge Function Variables (No Manual Setup Needed)
+
+Supabase provides these automatically inside every deployed Edge Function:
+- `SUPABASE_URL`
+- `SUPABASE_SERVICE_ROLE_KEY`
+
+### C. Backend Edge Function Secrets (`npx supabase secrets set KEY="value"`)
+
+Viewed in **Supabase Dashboard → Edge Functions → Secrets**.
+
+| Secret Name | Required | What It Does | Where to Find / Generate It |
+| :--- | :--- | :--- | :--- |
+| `INITIAL_ADMIN_EMAILS` | **Yes** | Comma-separated lowercase emails auto-granted Admin on first login | Your admin Google email(s) |
+| `ALLOWED_ORIGINS` | Recommended | Comma-separated frontend URLs allowed by Edge Function CORS (`*` if unset) | Your Vercel/Netlify URL + `http://localhost:5173` |
+| `GOOGLE_OAUTH_CLIENT_ID` | **Yes** *(for Drive upload/extract)* | OAuth Web Client ID | Google Cloud → **Google Auth Platform → Clients → Client ID** |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | **Yes** *(for Drive upload/extract)* | Paired OAuth Web Client Secret | Google Cloud → **Google Auth Platform → Clients → Client secret** |
+| `STORAGE_NODE_A_DRIVE_REFRESH_TOKEN` | **Yes** *(for Document uploads)* | Long-lived refresh token for Node A storage Gmail | **Google OAuth Playground** (Step 5) |
+| `STORAGE_NODE_A_DRIVE_FOLDER_ID` | Recommended | Root Google Drive folder ID for Node A (also editable in Admin UI) | Browser URL after `/folders/` when viewing Node A folder |
+| `GOOGLE_DRIVE_API_KEY` | Optional | Read-only fallback key for Debate Video checks when OAuth client isn't set | Google Cloud → **APIs & Services → Credentials → API Keys** |
+| `STORAGE_NODE_B_DRIVE_REFRESH_TOKEN` | Optional | Standby Node B refresh token when Node A nears capacity | Repeat Step 5 signed into Node B Gmail |
+| `STORAGE_NODE_B_DRIVE_FOLDER_ID` | Optional | Standby Node B root Google Drive folder ID | Browser URL after `/folders/` for Node B folder |
+| `EXTERNAL_DELEGATES_SUPABASE_SERVICE_KEY` *(or custom `secret_env_key`)* | Optional | Service role key if syncing delegates from a *separate* Supabase project | That external Supabase project's **Project Settings → API Keys → `service_role`** |
+| `STORAGE_<NODE_KEY>_URL` & `STORAGE_<NODE_KEY>_SERVICE_ROLE_KEY` | Optional *(Supabase storage nodes only)* | URL & service role key if creating a secondary `provider_type = 'supabase'` storage node | That storage Supabase project's **Project Settings → Data API / API Keys** |
 
 ---
 
-## 10. Common Troubleshooting
+## 10. Database Migrations, Upgrades & Troubleshooting
 
-| Symptom | Cause | Fix |
+### What Are Database Migrations? (Clean Slate vs Future Updates)
+
+The `supabase/migrations/` folder contains **12 numbered SQL scripts (`0001` through `0012`)** that build your database tables, security policies (RLS), blinded judge queries, ranking logic, team fields, and storage tables.
+
+- **If you started from a clean slate (Steps 1–8 above):** You already ran **all** migrations (`0001`–`0012`) plus `supabase/seed.sql` in Step 2. You do not need to run them again.
+- **If you already have a live deployment and pull new code updates later:**
+  1. Pull the latest repository (`git pull`).
+  2. Apply **only the new migration files** you haven't run yet:
+     - **Via CLI:** `npx supabase db push --remote` *(Supabase tracks which files already ran in `supabase_migrations.schema_migrations` and runs only new ones automatically against your linked cloud project)*.
+     - **Via Web SQL Editor:** Paste and run only the newly added `.sql` files in numeric order. Do **not** re-run old files or wipe tables.
+  3. Redeploy Edge Functions if any changed: `npx supabase functions deploy --use-api`.
+  4. Push/redeploy your frontend on Vercel/Netlify.
+
+### All Schema Migrations & Seed Files Summary
+
+| File | Purpose |
+| :--- | :--- |
+| `0001_initial_schema.sql` | Core tables (`profiles`, `events`, `event_registrations`, `event_roles`, `rubrics`, `submissions`, `submission_files`, `evaluations`, `audit_logs`) |
+| `0002_rls_and_security_functions.sql` | Row Level Security (RLS) policies + strictly blinded Judge SQL functions |
+| `0003_analytics_and_team_head_rpcs.sql` | Team Head queues, Analytics RPCs, and Prelims → Finals ranking (`RANK()`) RPCs |
+| `0004_iteration2_refinements.sql` | Chronicles cross-event access, admin score edits, re-evaluations |
+| `0005_iteration3_chronicles_and_storage.sql` | Multi-node storage config/alerts/logs (`storage_nodes`) & Chronicles extracted media columns |
+| `0006_canonical_departments.sql` | `departments` registry and `normalize_medical_department()` normalization |
+| `0007_ranking_judge_exclusions.sql` | Partial judge exclusion controls & coverage stats in Ranking |
+| `0008_publishable_evaluation_status.sql` | Manual shortlist publish/revoke workflow gating participant `Evaluation completed` visibility |
+| `0009_security_and_performance_hardening.sql` | Composite indexes, RPC security tightening, and constraint hardening |
+| `0010_external_delegate_sources.sql` | `external_delegate_sources` connector config table & Team Head Drive folder metadata |
+| `0011_restrict_team_head_drive_folders.sql` | Restricts `get_team_head_drive_folders` strictly to event-round folders (no root folder exposure) |
+| `0012_teams_and_extraction_version.sql` | Extraction v2 auto-upgrade tracking, team columns on registrations, and team info in Team Head / Ranking / Chronicles RPCs |
+| `supabase/seed.sql` | Inserts standby placeholder rows for `node_a` and `node_b` storage nodes (`ON CONFLICT DO NOTHING`) |
+
+### Common Troubleshooting
+
+| Symptom | Likely Cause | Fix |
 | :--- | :--- | :--- |
-| `403 NOT_WHITELISTED` on login | User email not in `profiles` and not in `INITIAL_ADMIN_EMAILS` | Add user via Admin Import or `docs/sql-population-guide.md`, matching Google email in lowercase |
-| `403 NOT_AUTHORISED` on login | Profile exists (`is_active = true`), but no active registration, event role, admin, or chronicles flag | Assign an active `event_registrations` or `event_roles` row |
-| Google Drive upload fails after 7 days (`invalid_grant`) | GCP OAuth Consent Screen left in **Testing** | Publish Consent Screen to **In Production** in GCP and generate a fresh refresh token |
-| Storage node shows 0 B or fails quota check | Playground scope used `drive.file` without full quota permission, or wrong Folder ID | Re-authorize Playground with `https://www.googleapis.com/auth/drive` and verify folder belongs to that Gmail account |
-| Edge Function returns `401 Invalid JWT` | User session stale or `VITE_SUPABASE_ANON_KEY` belongs to wrong Supabase project | Verify `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` match the linked project |
+| `403 NOT_WHITELISTED` on Google login | User email isn't in `profiles` and isn't in `INITIAL_ADMIN_EMAILS` | Import or add the user via **Admin → Import**, **Users & Roles**, or [sql-population-guide.md](./sql-population-guide.md) (lowercase email) |
+| `403 NOT_AUTHORISED` on login | Profile exists (`is_active = true`), but has no active event registration, event role, admin, or chronicles flag | Assign an active registration or role in Admin UI / SQL Editor |
+| Drive upload fails after 7 days (`invalid_grant`) | Google Cloud OAuth Consent Screen stayed in **Testing** | Switch **Google Auth Platform → Audience** to **In production** (Step 3) and mint a new refresh token (Step 5) |
+| Storage node shows `0 B` quota or fails activation | Playground authorized `drive.file` instead of full `drive`, or Folder ID belongs to a different Gmail | Re-run Step 5 using `https://www.googleapis.com/auth/drive` signed into that exact node's Gmail |
+| Edge Function returns `401 Invalid JWT` | Stale login session or mismatched `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` | Verify Vercel/local `.env.local` values match Step 1 of the **same** Supabase project, then sign out & sign back in |
+| Browser shows CORS error calling Edge Function | Live website URL missing from `ALLOWED_ORIGINS` secret | Run `npx supabase secrets set ALLOWED_ORIGINS="https://your-live-url,http://localhost:5173"` |
+| `Submission upload failed. Please retry shortly.` & empty Drive folder | `storage_nodes` has no `active` node (`seed.sql` not run or **Node A** is still in `standby`) | Run `supabase/seed.sql` in **SQL Editor** (or click **+ Register Storage Node**), then open **Admin → Storage Nodes**, edit Node A's Drive Folder ID if needed, and click **Activate** |
+| External Delegate Connector says `Secret Missing` | Secret name saved in connector UI hasn't been uploaded to Supabase secrets | Run `npx supabase secrets set <SECRET_ENV_KEY>="<external-service-role-key>"` |
+
+---
+
+## 11. Linking Another Supabase Database for Delegate & Team Information
+
+If your delegates and event teams are already stored in another table (either **inside this same Supabase database** or in a **completely separate Supabase project**), you can connect it without exporting/pasting CSVs manually.
+
+### Step A: Choose Your Connection Mode
+
+1. **Same DB Table (Current Supabase Project):** Use this if your other registration website or team-formation system shares this exact Supabase database (`postgres`) under a different table name (for example `website_registrations`). **No extra secret key is needed.**
+2. **External Supabase Project:** Use this if delegate registrations and teams live in a **different** Supabase project.
+
+### Step B: Find Keys & Set the Secret (External Supabase Project Only)
+
+Open the **other (external)** Supabase project dashboard in your browser:
+1. **Find its URL:** **Project Settings → Data API → Project URL** (looks like `https://otherprojectref.supabase.co`).
+2. **Find its Secret Key:** **Project Settings → API Keys → copy the `service_role` (`secret`) key**. *(Never put this key into `.env.local` or Vercel.)*
+3. In your terminal inside *this* platform's project folder, save that key as a Supabase Edge Function secret:
+   ```bash
+   npx supabase secrets set EXTERNAL_DELEGATES_SUPABASE_SERVICE_KEY="paste-external-service-role-key-here"
+   ```
+   *(If connecting more than one external database, give each its own custom name like `SECOND_EVENT_DB_KEY`.)*
+
+### Step C: Map Your Columns & Teams in the Admin UI
+
+1. Sign in as Admin and open **Admin → Import & Submissions → Connect Existing Supabase Delegate Table**.
+2. Fill in the connection details:
+   - **Source Name:** Friendly label (e.g., `Kriti Main Website DB`).
+   - **Connection Mode:** Choose **Same DB Table** or **External Supabase Project**. *(For External, paste the Project URL and the Edge Function Secret Name you used in Step B.)*
+   - **Source Table Name:** Exact name of your delegates/registrations table (e.g., `registrations`).
+   - **Full Name Column** & **Email Column:** Exact column names in that table (e.g., `full_name`, `email`).
+   - **Events Column** *(or choose a **Default Fallback Event** if every row in that table belongs to a single event)*.
+   - **Optional Profile Columns:** `Phone Column`, `College Column`, `Department Column`.
+   - **Optional Filter Column = Value:** Useful if you only want paid/confirmed rows (e.g., `payment_status` = `paid`).
+3. **Include Team Formation Info (Optional — Two Ways Supported):**
+   - **If team info is a column on the same table:** Enter **Team Name Column** (e.g., `team_name`), **Team ID Column** (`team_id`), and/or **Team Members Column** (`team_members`).
+   - **If your teams live in separate tables (`teams` + `team_members`):** Enter **Companion Teams Table** (e.g., `teams`) and/or **Companion Team Members Table** (e.g., `team_members`). The connector automatically matches teammates by email/team ID and groups all team members cleanly for Team Heads, Rankings, Delegates, and Kakatiya Chronicles *(while keeping Judges strictly blinded)*.
+4. Click **Save Source Configuration**.
+
+### Step D: Preview Safely & Sync
+
+1. Click **Preview Rows** on your saved connector. Check that names, emails, matched events, and team names look accurate.
+2. Choose your **Sync Mode**:
+   - **Append / Update:** Safely adds new delegates and updates names/teams without removing anyone already registered.
+   - **Synchronise:** Makes registrations for the synced event(s) match the external table (removing delegates dropped from the external table).
+3. Click **Sync Now**. Synced delegates immediately appear in **Registered Delegates** and can sign in right away with their Google account.
 

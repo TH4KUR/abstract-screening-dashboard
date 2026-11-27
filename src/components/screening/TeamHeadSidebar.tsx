@@ -65,6 +65,7 @@ export function TeamHeadSidebar({
       return (
         sub.participant_name.toLowerCase().includes(q) ||
         sub.participant_email.toLowerCase().includes(q) ||
+        (sub.team_name ?? '').toLowerCase().includes(q) ||
         (sub.department ?? '').toLowerCase().includes(q) ||
         (sub.blind_code ?? '').toLowerCase().includes(q) ||
         sub.title.toLowerCase().includes(q)
@@ -195,6 +196,7 @@ export function TeamHeadSidebar({
                   marginBottom: '6px',
                 }}
               >
+                {sub.team_name ? `Team ${sub.team_name} • ` : ''}
                 {sub.title}
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

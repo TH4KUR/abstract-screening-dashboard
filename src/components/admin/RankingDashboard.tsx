@@ -690,6 +690,14 @@ export function RankingDashboard() {
                           {r.department ? ` • ${r.department}` : ''}
                           {r.college ? ` • ${r.college}` : ''}
                         </div>
+                        {r.team_name && (
+                          <div style={{ fontSize: '11px', color: 'var(--primary)', fontWeight: 600, marginTop: '2px' }}>
+                            Team: {r.team_name}
+                            {r.team_members && r.team_members.length > 0
+                              ? ` (${r.team_members.map((m) => m.full_name).filter(Boolean).join(', ')})`
+                              : ''}
+                          </div>
+                        )}
                       </td>
                       <td>{r.title}</td>
                       <td>{r.evaluations_count}</td>
