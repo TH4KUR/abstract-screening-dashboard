@@ -43,3 +43,6 @@ Desktop.ini
 *.swo
 .vscode/*
 !.vscode/settings.json
+
+# Local exported agent implementation plan
+docs/implementation_plan.md

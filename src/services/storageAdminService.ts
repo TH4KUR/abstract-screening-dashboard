@@ -1,5 +1,5 @@
 import { isLocalSandboxActive, localSandbox } from '../testing/localSandbox';
-import { StorageOverviewResponse } from '../types/api';
+import { DriveFolderPermissionSyncResponse, StorageOverviewResponse } from '../types/api';
 import { invokeEdgeFunction } from './supabaseClient';
 
 export async function fetchStorageOverview(): Promise<StorageOverviewResponse> {
@@ -89,5 +89,17 @@ export async function registerStorageNode(node: {
 
 export async function acknowledgeStorageAlert(alertId: string): Promise<void> {
   await invokeEdgeFunction('storage-admin', { action: 'acknowledge_alert', alert_id: alertId });
+}
+
+export async function syncDriveFolderPermissions(
+  nodeId?: string,
+): Promise<DriveFolderPermissionSyncResponse> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.syncDriveFolderPermissions();
+  }
+  return await invokeEdgeFunction<DriveFolderPermissionSyncResponse>('storage-admin', {
+    action: 'sync_folder_permissions',
+    node_id: nodeId,
+  });
 }
 

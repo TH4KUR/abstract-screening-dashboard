@@ -191,14 +191,23 @@ describe('Mobile & Responsive UI Behaviour', () => {
     expect(screen.queryByTestId('team-head-drawer-backdrop')).toBeNull();
   });
 
-  it('portals DriveEmbedViewer fullscreen to document.body and closes via button or Escape', () => {
-    render(
+  it('portals DriveEmbedViewer fullscreen to document.body and closes via button or Escape with non-overlapping toolbar', () => {
+    const { container } = render(
       <DriveEmbedViewer
         previewUrl="https://drive.google.com/file/d/SAMPLE/preview"
         fileId="SAMPLE"
-        title="Sample Preview"
+        title="Sample Video Preview"
+        isVideo
       />,
     );
+
+    const frameBox = container.querySelector('.preview-frame-box.is-video');
+    const toolbar = container.querySelector('.preview-frame-toolbar');
+    const stage = container.querySelector('.preview-frame-stage');
+    expect(frameBox).not.toBeNull();
+    expect(toolbar).not.toBeNull();
+    expect(stage).not.toBeNull();
+    expect(stage?.contains(toolbar as Node)).toBe(false);
 
     const enterBtn = screen.getByRole('button', { name: /Enter Fullscreen/i });
     fireEvent.click(enterBtn);

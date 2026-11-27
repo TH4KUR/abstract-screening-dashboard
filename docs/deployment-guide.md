@@ -67,7 +67,7 @@ Then open **Supabase Dashboard → SQL Editor → New Query**, paste the content
 ### Option B — Manual Setup in Supabase Web Dashboard (No CLI Needed)
 
 1. In Supabase Dashboard left sidebar, click **SQL Editor** → **New query**.
-2. Open each file in `supabase/migrations/` **one by one in exact numeric order (`0001` first, `0011` last)**, paste its SQL into the editor, and click **Run**:
+2. Open each file in `supabase/migrations/` **one by one in exact numeric order (`0001` first, `0012` last)**, paste its SQL into the editor, and click **Run**:
    1. `supabase/migrations/0001_initial_schema.sql`
    2. `supabase/migrations/0002_rls_and_security_functions.sql`
    3. `supabase/migrations/0003_analytics_and_team_head_rpcs.sql`
@@ -107,9 +107,9 @@ Click **Table Editor** in Supabase's left sidebar. You should see tables includi
    - Click **Create**, then copy and safely store:
      - **Client ID** → this is your `GOOGLE_OAUTH_CLIENT_ID`
      - **Client Secret** → this is your `GOOGLE_OAUTH_CLIENT_SECRET`
-5. *(Optional — only needed if your event uses Debate Video links without Node A configured)*:
+5. *(Optional — Debate Video checks automatically fall back to your Node A OAuth client if omitted; add an API Key only if you don't configure Node A OAuth or want a separate read-only key)*:
    - Go to **APIs & Services → Credentials → + Create Credentials → API Key**.
-   - Click **Edit API Key** → under **API restrictions**, restrict it to **Google Drive API**.
+   - Click **Edit API Key** → leave **Application restrictions** as **None** *(Edge Functions call it server-to-server)*, and under **API restrictions**, restrict it to **Google Drive API**.
    - Copy this key as `GOOGLE_DRIVE_API_KEY`.
 
 ---
@@ -165,13 +165,13 @@ npx supabase secrets set \
   ALLOWED_ORIGINS="http://localhost:5173" \
   GOOGLE_OAUTH_CLIENT_ID="paste-client-id-from-step-3" \
   GOOGLE_OAUTH_CLIENT_SECRET="paste-client-secret-from-step-3" \
-  GOOGLE_DRIVE_API_KEY="optional-api-key-or-omit" \
   STORAGE_NODE_A_DRIVE_REFRESH_TOKEN="paste-refresh-token-from-step-5" \
   STORAGE_NODE_A_DRIVE_FOLDER_ID="paste-folder-id-from-step-5"
 ```
 
 - **`INITIAL_ADMIN_EMAILS`**: Comma-separated lowercase Google email(s) of people who should automatically receive **Platform Admin** access the first time they sign in.
 - **`ALLOWED_ORIGINS`**: Comma-separated browser URLs allowed to call your Edge Functions. We start with `http://localhost:5173` and add your live domain in Step 7. *(You can always verify configured secret names later in **Supabase Dashboard → Edge Functions → Secrets**.)*
+- *(Optional: If you created a separate **Google Drive API** key in Step 3.5 for Debate Video checks, also set `GOOGLE_DRIVE_API_KEY="AIza..."` — never set dummy placeholder text. If omitted, Debate Video verification uses your configured Node A OAuth credentials automatically.)*
 - *(Optional: If using the **Connect Existing Supabase Delegate Table** feature against an external Supabase project, also set `EXTERNAL_DELEGATES_SUPABASE_SERVICE_KEY="that-projects-service-role-key"`.)*
 
 Now deploy all **9 Edge Functions** in one command (pass `--use-api` so Supabase bundles them on its servers without needing Docker installed/running locally):
@@ -242,7 +242,8 @@ Once your website URL is live (e.g., `https://kriti-abstracts.vercel.app`):
 2. **Activate Storage Node A:**
    - Go to **Admin → Storage Nodes**.
    - Check that the readiness indicators (`OAuth Client`, `Refresh Token`, `Folder ID`) show ready/green.
-   - If using `seed.sql`, edit `Node A` and paste your real Drive Folder ID (`STORAGE_NODE_A_DRIVE_FOLDER_ID`) + storage Gmail address, save, then click **Activate**. *(The server tests Google Drive API access and reads free Drive space live.)*
+   - If using `seed.sql`, edit `Node A` and paste your real Drive Folder ID (`STORAGE_NODE_A_DRIVE_FOLDER_ID`) + storage Gmail address, save, then click **Activate**. *(The server tests Google Drive API access, reads free Drive space live, and automatically grants view-only Root Folder access to active Admins.)*
+   - *(Whenever you assign new Admins or Team Heads, or after existing abstracts have created event folders, click **Sync Folder Access** in **Admin → Storage Nodes** if you need an immediate full folder-permission pass: Admins get view-only access to the Root Folder, and Team Heads get view-only access strictly to their assigned Event Round folders.)*
 3. **Create Events, Rubrics & Add Delegates:**
    - Create an Event in **Admin → Events** and publish a scoring Rubric.
    - Add judges/team heads under **Admin → Users & Roles**.
@@ -282,7 +283,7 @@ Viewed in **Supabase Dashboard → Edge Functions → Secrets**.
 | `GOOGLE_OAUTH_CLIENT_SECRET` | **Yes** *(for Drive upload/extract)* | Paired OAuth Web Client Secret | Google Cloud → **Google Auth Platform → Clients → Client secret** |
 | `STORAGE_NODE_A_DRIVE_REFRESH_TOKEN` | **Yes** *(for Document uploads)* | Long-lived refresh token for Node A storage Gmail | **Google OAuth Playground** (Step 5) |
 | `STORAGE_NODE_A_DRIVE_FOLDER_ID` | Recommended | Root Google Drive folder ID for Node A (also editable in Admin UI) | Browser URL after `/folders/` when viewing Node A folder |
-| `GOOGLE_DRIVE_API_KEY` | Optional | Read-only fallback key for Debate Video checks when OAuth client isn't set | Google Cloud → **APIs & Services → Credentials → API Keys** |
+| `GOOGLE_DRIVE_API_KEY` | Optional | Optional dedicated Drive API key (`AIza...`, App restriction: None, API restriction: Google Drive API) for Debate Video checks; omits/falls back to Node A OAuth if unset | Google Cloud → **APIs & Services → Credentials → API Keys** |
 | `STORAGE_NODE_B_DRIVE_REFRESH_TOKEN` | Optional | Standby Node B refresh token when Node A nears capacity | Repeat Step 5 signed into Node B Gmail |
 | `STORAGE_NODE_B_DRIVE_FOLDER_ID` | Optional | Standby Node B root Google Drive folder ID | Browser URL after `/folders/` for Node B folder |
 | `EXTERNAL_DELEGATES_SUPABASE_SERVICE_KEY` *(or custom `secret_env_key`)* | Optional | Service role key if syncing delegates from a *separate* Supabase project | That external Supabase project's **Project Settings → API Keys → `service_role`** |
@@ -334,6 +335,8 @@ The `supabase/migrations/` folder contains **12 numbered SQL scripts (`0001` thr
 | Edge Function returns `401 Invalid JWT` | Stale login session or mismatched `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` | Verify Vercel/local `.env.local` values match Step 1 of the **same** Supabase project, then sign out & sign back in |
 | Browser shows CORS error calling Edge Function | Live website URL missing from `ALLOWED_ORIGINS` secret | Run `npx supabase secrets set ALLOWED_ORIGINS="https://your-live-url,http://localhost:5173"` |
 | `Submission upload failed. Please retry shortly.` & empty Drive folder | `storage_nodes` has no `active` node (`seed.sql` not run or **Node A** is still in `standby`) | Run `supabase/seed.sql` in **SQL Editor** (or click **+ Register Storage Node**), then open **Admin → Storage Nodes**, edit Node A's Drive Folder ID if needed, and click **Activate** |
+| `Google Drive verification error (400): API key not valid` on Debate video link submit | `GOOGLE_DRIVE_API_KEY` secret holds a placeholder (e.g. `optional-api-key-or-omit`), typo, or non-Drive API key | Set a valid `AIza...` Google Drive API key (`npx supabase secrets set GOOGLE_DRIVE_API_KEY="AIza..."`) and redeploy `submit-debate-video` (`npx supabase functions deploy submit-debate-video --use-api`) so OAuth fallback & clean errors are active |
+| Admin or Team Head sees Drive *"Request access"* when opening an Event/Root folder | Drive folder reader permissions have not been synced for that Google account yet (or email is not a valid Google account) | Open **Admin → Storage Nodes** and click **Sync Folder Access** (ensure `storage-admin` and `submit-abstract` are deployed; Admin gets view-only Root Folder access, Team Head gets Event Folder view-only access) |
 | External Delegate Connector says `Secret Missing` | Secret name saved in connector UI hasn't been uploaded to Supabase secrets | Run `npx supabase secrets set <SECRET_ENV_KEY>="<external-service-role-key>"` |
 
 ---

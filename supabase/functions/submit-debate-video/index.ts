@@ -2,7 +2,7 @@ import { HttpError, requireAuthorisedProfile } from '../_shared/auth.ts';
 import { generateUniqueEventBlindCode } from '../_shared/blindCode.ts';
 import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
 import { normalizeDepartment } from '../_shared/departments.ts';
-import { verifyPublicDriveVideoLink } from '../_shared/drive/GoogleDriveVerifier.ts';
+import { DriveVerificationError, verifyPublicDriveVideoLink } from '../_shared/drive/GoogleDriveVerifier.ts';
 
 interface DebateVideoBody {
   event_id: string;
@@ -173,7 +173,7 @@ Deno.serve(async (req) => {
 
     return jsonResponse({ success: true, submission: submissionRow, verified }, 200, req);
   } catch (err) {
-    if (err instanceof HttpError) {
+    if (err instanceof HttpError || err instanceof DriveVerificationError) {
       return errorResponse(err.message, err.status, err.code, req);
     }
     return errorResponse(

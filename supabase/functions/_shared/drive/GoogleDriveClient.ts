@@ -6,6 +6,26 @@ export interface DriveFileResult {
   webViewLink?: string;
 }
 
+export interface DrivePermissionRecord {
+  id: string;
+  type: string;
+  role: string;
+  emailAddress?: string;
+}
+
+export interface FolderPermissionSyncResult {
+  granted: string[];
+  revoked: string[];
+  warnings: string[];
+}
+
+function getEnvVar(key: string): string | undefined {
+  const denoEnv = (
+    globalThis as { Deno?: { env?: { get?: (k: string) => string | undefined } } }
+  ).Deno?.env;
+  return denoEnv?.get?.(key);
+}
+
 const DRIVE_ID_REGEX = /^[a-zA-Z0-9_-]{5,128}$/;
 const isolateTokenCache = new Map<string, { token: string; expiresAt: number }>();
 
@@ -30,8 +50,8 @@ export class GoogleDriveClient {
       return cached.token;
     }
 
-    const clientId = Deno.env.get('GOOGLE_OAUTH_CLIENT_ID');
-    const clientSecret = Deno.env.get('GOOGLE_OAUTH_CLIENT_SECRET');
+    const clientId = getEnvVar('GOOGLE_OAUTH_CLIENT_ID');
+    const clientSecret = getEnvVar('GOOGLE_OAUTH_CLIENT_SECRET');
     if (!clientId || !clientSecret) {
       throw new Error('Missing Google Drive OAuth client configuration');
     }
@@ -186,6 +206,140 @@ export class GoogleDriveClient {
       console.error('[drive] permission update failed:', resp.status, await resp.text());
       throw new Error(`Failed to set view-only permission (${resp.status})`);
     }
+  }
+
+  async listUserPermissions(
+    fileId: string,
+    options: { accessToken?: string; fetchFn?: typeof fetch } = {},
+  ): Promise<DrivePermissionRecord[]> {
+    const safeId = assertSafeDriveId(fileId, 'folder ID');
+    const token = options.accessToken ?? (await this.getAccessToken());
+    const fetchFn = options.fetchFn ?? fetch;
+
+    const results: DrivePermissionRecord[] = [];
+    let pageToken: string | undefined;
+
+    do {
+      const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const url = `https://www.googleapis.com/drive/v3/files/${safeId}/permissions?fields=nextPageToken,permissions(id,type,role,emailAddress)&pageSize=100&supportsAllDrives=true${tokenParam}`;
+      const resp = await fetchFn(url, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (!resp.ok) {
+        console.error('[drive] listUserPermissions failed:', resp.status, await resp.text());
+        throw new Error(`Failed to list folder permissions (${resp.status})`);
+      }
+
+      const json = (await resp.json()) as {
+        nextPageToken?: string;
+        permissions?: DrivePermissionRecord[];
+      };
+      for (const perm of json.permissions ?? []) {
+        if (perm.type === 'user') {
+          results.push(perm);
+        }
+      }
+      pageToken = json.nextPageToken;
+    } while (pageToken);
+
+    return results;
+  }
+
+  async syncUserReaderPermissions(
+    folderId: string,
+    desiredEmails: Set<string>,
+    managedEmails: Set<string>,
+    options: { accessToken?: string; fetchFn?: typeof fetch } = {},
+  ): Promise<FolderPermissionSyncResult> {
+    const safeId = assertSafeDriveId(folderId, 'folder ID');
+    const token = options.accessToken ?? (await this.getAccessToken());
+    const fetchFn = options.fetchFn ?? fetch;
+
+    const normalizedDesired = new Set(
+      Array.from(desiredEmails)
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean),
+    );
+    const normalizedManaged = new Set(
+      Array.from(managedEmails)
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean),
+    );
+
+    const existing = await this.listUserPermissions(safeId, { accessToken: token, fetchFn });
+    const existingEmails = new Set<string>();
+    for (const perm of existing) {
+      if (perm.emailAddress) {
+        existingEmails.add(perm.emailAddress.trim().toLowerCase());
+      }
+    }
+
+    const granted: string[] = [];
+    const revoked: string[] = [];
+    const warnings: string[] = [];
+
+    for (const email of normalizedDesired) {
+      if (existingEmails.has(email)) continue;
+
+      try {
+        const resp = await fetchFn(
+          `https://www.googleapis.com/drive/v3/files/${safeId}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              role: 'reader',
+              type: 'user',
+              emailAddress: email,
+            }),
+          },
+        );
+        if (!resp.ok) {
+          const errText = await resp.text();
+          console.warn(`[drive] grant reader failed for ${email} on ${safeId}:`, resp.status, errText);
+          warnings.push(`Could not share Drive folder with ${email} (HTTP ${resp.status}).`);
+        } else {
+          granted.push(email);
+        }
+      } catch (err) {
+        warnings.push(
+          `Could not share Drive folder with ${email}: ${err instanceof Error ? err.message : 'Request failed'}.`,
+        );
+      }
+    }
+
+    for (const perm of existing) {
+      const email = perm.emailAddress?.trim().toLowerCase();
+      if (!email || perm.role !== 'reader') continue;
+      if (!normalizedManaged.has(email) || normalizedDesired.has(email)) continue;
+
+      try {
+        const resp = await fetchFn(
+          `https://www.googleapis.com/drive/v3/files/${safeId}/permissions/${encodeURIComponent(perm.id)}?supportsAllDrives=true`,
+          {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          },
+        );
+        if (!resp.ok && resp.status !== 404) {
+          const errText = await resp.text();
+          console.warn(`[drive] revoke reader failed for ${email} on ${safeId}:`, resp.status, errText);
+          warnings.push(`Could not remove stale Drive folder access for ${email} (HTTP ${resp.status}).`);
+        } else {
+          revoked.push(email);
+        }
+      } catch (err) {
+        warnings.push(
+          `Could not remove stale Drive folder access for ${email}: ${err instanceof Error ? err.message : 'Request failed'}.`,
+        );
+      }
+    }
+
+    return { granted, revoked, warnings };
   }
 
   async deleteFile(fileId: string): Promise<void> {

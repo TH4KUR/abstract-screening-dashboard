@@ -317,6 +317,11 @@ export function ParticipantDashboard() {
                 }
                 fileId={viewingSubmission.drive_file_id}
                 title={viewingSubmission.title}
+                isVideo={
+                  (viewingSubmission.submission_round === 'finals'
+                    ? eventMap.get(viewingSubmission.event_id)?.finals_submission_type
+                    : eventMap.get(viewingSubmission.event_id)?.submission_type) === 'video_link'
+                }
               />
             </div>
           </div>,

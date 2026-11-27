@@ -88,4 +88,13 @@ export interface ExternalSourceSyncResponse extends ImportParticipantsResponse {
   unknownEventNames: string[];
 }
 
+export interface DriveFolderPermissionSyncResponse {
+  success: boolean;
+  rootFoldersSynced: number;
+  eventFoldersSynced: number;
+  grantedCount: number;
+  revokedCount: number;
+  warnings: string[];
+}
+
 

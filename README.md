@@ -6,14 +6,15 @@ Production-ready React + Vite + TypeScript PWA backed by Supabase (PostgreSQL, A
 - **Multi-Event Architecture:** Dynamically configure events, rounds (`single_round` or `prelims_and_finals`), deadlines, file-size limits, rubrics, and preview modes (`drive_preview` or `structured_copy`).
 - **Role-Based Access Control:** Administrator, Participant / Delegate, Team Head, and Blinded Judge enforced by PostgreSQL RLS and `SECURITY DEFINER` RPCs.
 - **Final Submission – Read Only:** Mandatory Abstract Title, magic-byte & size validation, atomic upload lock, CSPRNG 5-char blind code (`A7K2P`), permanent delegate read-only lock, and audited admin reopening.
-- **Kakatiya Chronicles Structured Copy-Paste Reader:** Clean plain-text paragraph `Copy` buttons + extracted image `Copy Image` / `Download` buttons (zero overlap, zero layout shift) + `"Open Original Preview ↗"` link.
-- **Prelims → Finals Ranking & Shortlisting:** Live SQL ranking (`RANK()`), tie-boundary indicators, batch rank range shortlisting (e.g., Rank 1–25), and preserved individual finalist toggles.
-- **Multi-Node Storage Routing:** Modular `StorageService` routing across Node A (active) and Node B (standby) with configurable 70% / 75% / 85% / 90% alerts.
-- **Debate Video Verification:** Server-side Google Drive API v3 validation ensuring `video/*` MIME type and `Anyone with the link – Viewer` access.
+- **Kakatiya Chronicles Structured Copy-Paste Reader:** Auto-extracted v2 copy blocks (Title, Authors, College, Department, numbered Canva rich-HTML lists, clean paragraphs) + extracted image `Copy Image` / `Download` buttons (zero overlap, zero layout shift) + `"Open Original Preview ↗"` link.
+- **Prelims → Finals Ranking & Shortlisting:** Live SQL ranking (`RANK()`), tie-boundary indicators, batch rank range shortlisting (e.g., Rank 1–25), manual shortlist publish/revoke notifications, and preserved individual finalist toggles.
+- **Same-DB & External Delegate / Team Sync:** Built-in Supabase table connector (`sync-external-delegates`) supporting optional team columns (`team_id`, `team_name`, `team_role`, `team_members`) or companion team tables (surfaced to Team Heads, Ranking, Registered Delegates, and Chronicles while keeping Judges strictly blinded).
+- **Multi-Node Storage Routing & Folder Governance:** Modular `StorageService` routing across Node A (active) and Node B (standby) with configurable 70% / 75% / 85% / 90% alerts, plus automatic view-only Google Drive folder access for Admins (Root Folder) and Team Heads (Event Round folders).
+- **Debate Video Verification & Mobile Player:** Server-side Drive API v3 validation with automatic Node A/B OAuth fallback (`video/*` + `Anyone with the link – Viewer`), tab-switch session stability, non-overlapping `16:9` mobile video controls, and login-only Privacy Policy & Disclosure modals.
 
 ## Local Development
 ```bash
-cp .env.example .env
+cp .env.example .env.local
 # Fill VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY
 npm install
 npm run dev

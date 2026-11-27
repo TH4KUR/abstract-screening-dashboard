@@ -11,8 +11,8 @@
 Deliver a strongly typed, database-secured, multi-event submission, screening, and judging platform preserving the visual language and interaction patterns of `deekshithvodela/assignment-screening-appscript-webapp` while replacing Google Sheets / Apps Script with Supabase PostgreSQL + RLS + Edge Functions + modular Google Drive Storage Nodes.
 
 ## Current State
-- Implementation plan covers Sections 1–32 (`implementation_plan.md`).
-- Schema migrations `0001`–`0012`, 9 Deno Edge Functions, persistent Two-Tier Workspace Header & Option Bars across viewports, floating `Explore Participants` slide-over drawer (`<= 1080px`), refcounted modal scroll-isolation, WCAG 2.2 AA accessibility updates, lazy route/chart splitting, ErrorBoundary protection, complete per-event RBAC enforcement, publishable shortlisted-only `evaluation_completed` workflow, Prelims/Finals -> Event Drive folder hierarchy with abstract-title file naming, Same-DB/External Supabase delegate & team formation connector, grouped Canva rich-HTML list extraction with v2 auto-upgrade + metadata copy blocks, combined zero-PII participant declaration, event-round-scoped Team Head Google Drive folder links, grouped unique Registered Delegates import roster, staff-only Multi-Role & Platform Admin dropdown manager, and local test sandbox (`VITE_LOCAL_TEST_BYPASS=true`, dev-only) are implemented cleanly in `.`.
+- Implementation plan covers Sections 1–41 (`implementation_plan.md`).
+- Schema migrations `0001`–`0012`, 9 Deno Edge Functions (`verify-access`, `import-participants`, `sync-external-delegates`, `submit-abstract`, `submit-debate-video`, `update-finalists`, `reopen-submission`, `storage-admin`, `extract-chronicles`), MIT `LICENSE` + LinkedIn copyright + responsive login-only Privacy Policy & Disclosure modals, Google Drive video link verification with Node A/B OAuth fallback (`anyone` permission check + sanitized errors), same-user browser tab-focus session stability (`useAuth.tsx` + `EdgeFunctionError`), non-overlapping `16:9` mobile Drive video player toolbar (`DriveEmbedViewer.tsx`), automatic/manual view-only Google Drive folder access sync (Root Folder for Platform Admins, Event Round folders for Team Heads), Same-DB/External Supabase delegate & team formation connector, grouped Canva rich-HTML list extraction with v2 auto-upgrade + metadata copy blocks, persistent Two-Tier Workspace Header & Option Bars across viewports, floating `Explore Participants` slide-over drawer (`<= 1080px`), refcounted modal scroll-isolation, and local test sandbox (`VITE_LOCAL_TEST_BYPASS=true`, dev-only) are implemented cleanly in `.`.
 
 ## Architecture
 - **Single Primary Supabase Project:** Holds all PostgreSQL tables, RLS policies, `SECURITY DEFINER` Judge-blinded RPCs, Auth, and Deno Edge Functions.
@@ -46,8 +46,8 @@ Deliver a strongly typed, database-secured, multi-event submission, screening, a
 ## Completed
 - Phase 1: Workspace & GitHub reference repo audit.
 - Phase 2: Approved architecture & implementation plan.
-- Phase 3: Full PostgreSQL migrations + RLS + blinded/ranking/analytics RPCs, Deno Edge Functions, Google Drive Storage Node abstraction, Kakatiya Chronicles `StructuredCopyReader`, Prelims/Finals submission & ranking/shortlisting workflow, React/Vite/TS PWA UI, and unit/component tests.
-- Iteration 2–9 Refinements: Cross-event Kakatiya Chronicles (`is_chronicles_team`, shortlisted-only, Prelims/Finals toggle, Drive QR + Copy Image), Judge View Scores Re-evaluate column & title click-to-screen links, Admin Judge filter dropdown, Admin Edit Scores tab, manual Publish/Revoke shortlist notifications, Import missing-name fix & inline quick-create event, deactivated-only Storage Node editing + env readiness checklist, canonical medical college & hospital Department dropdown + DB normalization + Judge visibility, Judge scoring coverage stats & ranking inclusion/exclusion (`ranking_judge_exclusions`), Judge auto-resume / quick-jump controls, Mobile & Responsive UI + Fullscreen portal fixes, RBAC hardening (`verify-access` whitelist closure + `finalist_published` + event-scoped UI/sandbox guards), refcounted `useBodyScrollLock` modal scroll isolation, `.score-btn` active hover/tap contrast fix, publishable shortlisted-only `evaluation_completed` status (`0008_publishable_evaluation_status.sql` + `update-finalists` + participant UI guard), SQL Editor bulk population prompt guide (`docs/sql-population-guide.md`), and full deployment & env var guide (`docs/deployment-guide.md`).
+- Phase 3: Full PostgreSQL migrations (`0001`–`0012`) + RLS + blinded/ranking/analytics RPCs, Deno Edge Functions, Google Drive Storage Node abstraction, Kakatiya Chronicles `StructuredCopyReader`, Prelims/Finals submission & ranking/shortlisting workflow, React/Vite/TS PWA UI, and unit/component tests.
+- Refinements & Hardening (Sections 10–41): Cross-event Kakatiya Chronicles (`is_chronicles_team`, v2 extraction metadata/lists, auto-upgrade), Judge View Scores Re-evaluate & filtering, Admin Edit Scores tab, manual Publish/Revoke shortlist notifications, canonical Department dropdown + DB normalization, Same-DB / External Supabase delegate & team formation connector (`sync-external-delegates`), MIT `LICENSE` + hyperlinked `Deekshith Vodela` copyright + responsive login-only Privacy Policy & Disclosure modals (`LoginLegalModal.tsx`), Google Drive video verifier placeholder guard + Node A/B OAuth fallback (`GoogleDriveVerifier.ts`), tab-focus `useAuth` stability preventing workspace remounts, non-overlapping `16:9` mobile Drive video viewer (`DriveEmbedViewer.tsx`), Admin Root / Team Head Event Drive folder view-only sync (`DriveFolderPermissions.ts` + `storage-admin` + `RoleManager` + `StorageManagement`), and aligned deployment/setup documentation (`docs/`).
 
 ## In Progress
 - Deployment provisioning (Supabase project setup, Google OAuth, Gmail Storage Node refresh tokens).
@@ -69,10 +69,10 @@ Deliver a strongly typed, database-secured, multi-event submission, screening, a
 - Dedicated Gmail Drive Node A & Node B accounts.
 
 ## Verification Status
-- TypeScript (`npm run typecheck`): PASS
-- Unit & Component Tests (`npm run test`): PASS (15 test files, 44 tests passing)
-- Production Build + PWA (`npm run build`): PASS
-- Live Supabase RLS / OAuth / Drive E2E: NOT RUN (requires live Supabase & Google OAuth environment credentials)
+- TypeScript (`npm run typecheck`): PASS (`tsc --noEmit`)
+- Unit & Component Tests (`npx vitest run --reporter=dot`): PASS (21 test files, 64 tests passing; mocked fetch/Supabase where noted)
+- Production Build + PWA (`npm run build`): PASS (`vite build`, 2161 modules transformed)
+- Live Supabase RLS / OAuth / Drive E2E: NOT RUN (managed live in user's Supabase project / Vercel deployment)
 
 ## Next Direction
-- Provision Primary Supabase project, apply `supabase/migrations/*.sql` (`0001`–`0012`), deploy all 9 Edge Functions, set secrets, optionally pre-populate users via SQL Editor (`docs/deployment-guide.md` & `docs/sql-population-guide.md`), and run live integration verification.
+- Deploy updated Edge Functions (`submit-debate-video`, `storage-admin`, `submit-abstract`) with `npx supabase functions deploy --use-api`, run **Sync Folder Access** in **Admin → Storage Nodes** for existing Drive folders, and commit/push the workspace changes to GitHub when authorized.

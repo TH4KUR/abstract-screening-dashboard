@@ -11,6 +11,7 @@ import {
   revokeEventRole,
   saveMemberRoleAllocations,
 } from '../../services/eventService';
+import { syncDriveFolderPermissions } from '../../services/storageAdminService';
 import { EventRoleType } from '../../types/domain';
 import { StatusBadge } from '../common/StatusBadge';
 
@@ -153,6 +154,33 @@ export function RoleManager() {
     setDraftRows((prev) => (prev.length > 1 ? prev.filter((r) => r.key !== rowKey) : prev));
   };
 
+  const finalizeRoleUpdate = async (baseSuccessText: string, affectedEmail: string) => {
+    await loadMembers();
+    if (currentUser?.email.toLowerCase() === affectedEmail.toLowerCase()) {
+      await revalidate();
+    }
+    try {
+      const syncRes = await syncDriveFolderPermissions();
+      if (syncRes.warnings.length > 0) {
+        setMsg({
+          text: `${baseSuccessText} Drive sync note: ${syncRes.warnings[0]}`,
+          type: 'success',
+        });
+        return;
+      }
+      if (syncRes.grantedCount > 0 || syncRes.revokedCount > 0) {
+        setMsg({
+          text: `${baseSuccessText} Drive folder view access updated (${syncRes.grantedCount} granted, ${syncRes.revokedCount} removed).`,
+          type: 'success',
+        });
+        return;
+      }
+    } catch {
+      // Non-blocking: DB role change is already committed; admin can re-sync in Storage Management
+    }
+    setMsg({ text: baseSuccessText, type: 'success' });
+  };
+
   const handleQuickAllocateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -196,14 +224,7 @@ export function RoleManager() {
       setEmail('');
       setFullName('');
       setDraftRows([{ key: `row-${Date.now()}`, role: 'judge', eventId: events[0]?.id ?? '' }]);
-      setMsg({
-        text: `Allocated roles for ${cleanEmail} cleanly.`,
-        type: 'success',
-      });
-      await loadMembers();
-      if (currentUser?.email.toLowerCase() === cleanEmail) {
-        await revalidate();
-      }
+      await finalizeRoleUpdate(`Allocated roles for ${cleanEmail} cleanly.`, cleanEmail);
     } catch (err) {
       setMsg({
         text: err instanceof Error ? err.message : 'Role allocation failed',
@@ -257,14 +278,7 @@ export function RoleManager() {
       });
       const editedEmail = editingMember.profile.email;
       setEditingMember(null);
-      setMsg({
-        text: `Updated role allocations for ${editedEmail}.`,
-        type: 'success',
-      });
-      await loadMembers();
-      if (currentUser?.email.toLowerCase() === editedEmail.toLowerCase()) {
-        await revalidate();
-      }
+      await finalizeRoleUpdate(`Updated role allocations for ${editedEmail}.`, editedEmail);
     } catch (err) {
       setMsg({
         text: err instanceof Error ? err.message : 'Failed updating member roles',
@@ -280,11 +294,7 @@ export function RoleManager() {
     setMsg(null);
     try {
       await revokeEventRole(roleId);
-      setMsg({ text: `Revoked event role for ${memberEmail}.`, type: 'success' });
-      await loadMembers();
-      if (currentUser?.email.toLowerCase() === memberEmail.toLowerCase()) {
-        await revalidate();
-      }
+      await finalizeRoleUpdate(`Revoked event role for ${memberEmail}.`, memberEmail);
     } catch (err) {
       setMsg({
         text: err instanceof Error ? err.message : 'Revoke failed',

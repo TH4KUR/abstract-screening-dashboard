@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, ExternalLink, HardDrive, Lock, Pencil, Plus, RefreshCw, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, FolderKey, HardDrive, Lock, Pencil, Plus, RefreshCw, X } from 'lucide-react';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useDialogA11y } from '../../hooks/useDialogA11y';
 import {
@@ -10,6 +10,7 @@ import {
   fetchStorageOverview,
   refreshStorageUsage,
   registerStorageNode,
+  syncDriveFolderPermissions,
   updateStorageNode,
   updateStorageNodePriority,
   updateStorageThresholds,
@@ -191,6 +192,33 @@ export function StorageManagement() {
             </p>
           </div>
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setMsg(null);
+                try {
+                  const res = await syncDriveFolderPermissions();
+                  const warnSuffix =
+                    res.warnings.length > 0 ? ` Warnings: ${res.warnings.join(' | ')}` : '';
+                  setMsg({
+                    text: `Synced Drive view access across ${res.rootFoldersSynced} root folder(s) (Admins) and ${res.eventFoldersSynced} event folder(s) (Team Heads): ${res.grantedCount} granted, ${res.revokedCount} revoked.${warnSuffix}`,
+                    type: res.warnings.length > 0 ? 'error' : 'success',
+                  });
+                } catch (err) {
+                  setMsg({
+                    text: err instanceof Error ? err.message : 'Folder access sync failed',
+                    type: 'error',
+                  });
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <FolderKey size={14} /> Sync Folder Access
+            </button>
             <button
               type="button"
               className="btn btn-sm"

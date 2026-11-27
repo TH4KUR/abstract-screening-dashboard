@@ -2,6 +2,7 @@ import { HttpError, requireAuthorisedProfile } from '../_shared/auth.ts';
 import { generateUniqueEventBlindCode } from '../_shared/blindCode.ts';
 import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
 import { normalizeDepartment } from '../_shared/departments.ts';
+import { syncDriveFolderPermissions } from '../_shared/drive/DriveFolderPermissions.ts';
 import { extractDocxStructuredContent } from '../_shared/docxExtractor.ts';
 import { validateDocumentBytes } from '../_shared/fileMagic.ts';
 import { buildSubmissionFilename, sanitizeStorageSegment } from '../_shared/filename.ts';
@@ -412,6 +413,16 @@ Deno.serve(async (req) => {
       uploaded.sizeBytes,
       thresholds,
     );
+
+    if (node.provider_type === 'google_drive' && uploaded.bucketOrFolderId) {
+      await syncDriveFolderPermissions(adminClient, {
+        nodeId: node.id,
+        eventId,
+        folderId: uploaded.bucketOrFolderId,
+      }).catch((syncErr) =>
+        console.warn('[submit-abstract] folder permission sync warning:', syncErr),
+      );
+    }
 
     await adminClient.from('audit_logs').insert({
       actor_profile_id: profile.id,

@@ -1,5 +1,6 @@
 import { HttpError, requireAuthorisedProfile } from '../_shared/auth.ts';
-import { corsHeaders, errorResponse, jsonResponse } from '../_shared/cors.ts';
+import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
+import { syncDriveFolderPermissions } from '../_shared/drive/DriveFolderPermissions.ts';
 import { createProviderForNode } from '../_shared/storage/StorageService.ts';
 import { StorageNodeRecord } from '../_shared/storage/StorageProvider.ts';
 
@@ -36,11 +37,12 @@ type StorageAdminAction =
       capacity_limit_bytes: number;
       priority: number;
     }
-  | { action: 'acknowledge_alert'; alert_id: string };
+  | { action: 'acknowledge_alert'; alert_id: string }
+  | { action: 'sync_folder_permissions'; node_id?: string };
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return new Response('ok', { headers: getCorsHeaders(req) });
   }
 
   try {
@@ -146,7 +148,10 @@ Deno.serve(async (req) => {
           action: 'node_activated',
           details: { actor_id: profile.id },
         });
-        return jsonResponse({ success: true });
+        await syncDriveFolderPermissions(adminClient, { nodeId: body.node_id }).catch((syncErr) =>
+          console.warn('[storage-admin] activate_node folder sync warning:', syncErr),
+        );
+        return jsonResponse({ success: true }, 200, req);
       }
 
       case 'deactivate_node': {
@@ -337,14 +342,26 @@ Deno.serve(async (req) => {
         return jsonResponse({ success: true });
       }
 
+      case 'sync_folder_permissions': {
+        const summary = await syncDriveFolderPermissions(adminClient, {
+          nodeId: body.node_id,
+        });
+        return jsonResponse(summary, 200, req);
+      }
+
       default:
         throw new HttpError('Unsupported action', 400, 'UNSUPPORTED_ACTION');
     }
   } catch (err) {
     if (err instanceof HttpError) {
-      return errorResponse(err.message, err.status, err.code);
+      return errorResponse(err.message, err.status, err.code, req);
     }
-    return errorResponse(err instanceof Error ? err.message : 'Storage admin error', 500, 'INTERNAL_ERROR');
+    return errorResponse(
+      err instanceof Error ? err.message : 'Storage admin error',
+      500,
+      'INTERNAL_ERROR',
+      req,
+    );
   }
 });
 

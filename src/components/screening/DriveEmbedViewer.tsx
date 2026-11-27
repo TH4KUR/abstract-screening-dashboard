@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ExternalLink, Maximize2, Minimize2, AlertCircle } from 'lucide-react';
+import { ExternalLink, Maximize2, Minimize2, AlertCircle, Film, FileText } from 'lucide-react';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { buildDriveOpenUrl, buildDrivePreviewUrl } from '../../utils/driveUrl';
 
@@ -60,77 +60,61 @@ export function DriveEmbedViewer({
   }
 
   const viewerContent = (
-    <div className={`preview-frame-box ${fullscreen ? 'fullscreen' : ''}`}>
-      {loading && (
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            background: '#f9f9f9',
-            zIndex: 2,
-            padding: '20px',
-            textAlign: 'center',
-            gap: '12px',
-          }}
-        >
-          <div className="spinner" />
-          <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-            {isVideo
-              ? 'Loading Google Drive video player (processing delays may occur for newly uploaded videos)...'
-              : 'Loading document preview...'}
-          </p>
+    <div
+      className={`preview-frame-box${isVideo ? ' is-video' : ''}${fullscreen ? ' fullscreen' : ''}`}
+    >
+      <div className="preview-frame-toolbar">
+        <div className="preview-frame-toolbar-label">
+          {isVideo ? <Film size={14} aria-hidden="true" /> : <FileText size={14} aria-hidden="true" />}
+          <span>{isVideo ? 'Google Drive Video Preview' : 'Document Preview'}</span>
         </div>
-      )}
-
-      <div
-        style={{
-          position: 'absolute',
-          top: '10px',
-          right: '10px',
-          zIndex: 5,
-          display: 'flex',
-          gap: '6px',
-          flexWrap: 'wrap',
-          maxWidth: 'calc(100% - 20px)',
-        }}
-      >
-        {openUrl && (
-          <a
-            href={openUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn btn-sm"
-            style={{ background: 'rgba(255,255,255,0.96)' }}
-            title="Open in Google Drive"
+        <div className="preview-frame-toolbar-actions">
+          {openUrl && (
+            <a
+              href={openUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-sm"
+              title="Open in Google Drive"
+            >
+              <ExternalLink size={13} aria-hidden="true" />
+              {isVideo ? 'Open in Drive' : 'Pop Out'}
+            </a>
+          )}
+          <button
+            type="button"
+            className={`btn btn-sm ${fullscreen ? 'btn-primary' : ''}`}
+            onClick={() => setFullscreen((v) => !v)}
+            aria-label={fullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+            title={fullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
           >
-            <ExternalLink size={13} />
-            {isVideo ? 'Open in Drive' : 'Pop Out'}
-          </a>
-        )}
-        <button
-          type="button"
-          className={`btn btn-sm ${fullscreen ? 'btn-primary' : ''}`}
-          style={fullscreen ? undefined : { background: 'rgba(255,255,255,0.96)' }}
-          onClick={() => setFullscreen((v) => !v)}
-          aria-label={fullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-          title={fullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-        >
-          {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          {fullscreen ? 'Exit Fullscreen' : null}
-        </button>
+            {fullscreen ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
+            {fullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+          </button>
+        </div>
       </div>
 
-      <iframe
-        key={resolvedPreview}
-        src={resolvedPreview}
-        title={title}
-        allow="autoplay; fullscreen"
-        onLoad={() => setLoading(false)}
-      />
+      <div className="preview-frame-stage">
+        {loading && (
+          <div className="preview-frame-loading">
+            <div className="spinner" />
+            <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+              {isVideo
+                ? 'Loading Google Drive video player (processing delays may occur for newly uploaded videos)...'
+                : 'Loading document preview...'}
+            </p>
+          </div>
+        )}
+
+        <iframe
+          key={resolvedPreview}
+          src={resolvedPreview}
+          title={title}
+          allow="autoplay; fullscreen"
+          allowFullScreen
+          onLoad={() => setLoading(false)}
+        />
+      </div>
     </div>
   );
 

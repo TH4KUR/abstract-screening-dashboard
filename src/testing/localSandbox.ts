@@ -2263,6 +2263,21 @@ export const localSandbox = {
     }
   },
 
+  syncDriveFolderPermissions() {
+    const driveNodes = state.storageOverview.nodes.filter((n) => n.provider_type === 'google_drive');
+    const eventFolders = new Set(
+      state.submissions.map((s) => s.drive_folder_id).filter((id): id is string => Boolean(id)),
+    );
+    return {
+      success: true,
+      rootFoldersSynced: driveNodes.length,
+      eventFoldersSynced: eventFolders.size,
+      grantedCount: 0,
+      revokedCount: 0,
+      warnings: [],
+    };
+  },
+
   getTeamHeadDriveFolders(eventId: string, round: SubmissionRound): TeamHeadDriveFolder[] {
     requireSandboxEventRole(eventId, 'team_head');
     const ev = state.events.find((e) => e.id === eventId);

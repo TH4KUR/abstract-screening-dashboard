@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { isSupabaseConfigured } from '../config/env';
 import {
   isLocalTestSignedOut,
@@ -6,9 +6,13 @@ import {
   signOutUser,
   verifyAuthorisedAccess,
 } from '../services/authService';
-import { getSupabaseClient } from '../services/supabaseClient';
+import { EdgeFunctionError, getSupabaseClient } from '../services/supabaseClient';
 import { isLocalSandboxActive } from '../testing/localSandbox';
 import { EventRegistration, EventRoleAssignment, EventRoleType, Profile } from '../types/domain';
+
+function isAuthRejectionError(err: unknown): boolean {
+  return err instanceof EdgeFunctionError && (err.status === 401 || err.status === 403);
+}
 
 interface AuthContextValue {
   loading: boolean;
@@ -34,106 +38,159 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [eventRoles, setEventRoles] = useState<EventRoleAssignment[]>([]);
   const [registrations, setRegistrations] = useState<EventRegistration[]>([]);
+  const resolvedUserIdRef = useRef<string | null>(null);
+  const inFlightRevalidateRef = useRef<Promise<void> | null>(null);
 
-  const revalidate = useCallback(async () => {
-    if (isLocalSandboxActive()) {
-      if (isLocalTestSignedOut()) {
-        setAuthenticated(false);
-        setAuthorised(false);
-        setProfile(null);
-        setEventRoles([]);
-        setRegistrations([]);
-        setAuthError(null);
-        setLoading(false);
-        return;
-      }
-      setAuthenticated(true);
-      try {
-        const res = await verifyAuthorisedAccess();
-        setProfile(res.profile);
-        setEventRoles(res.eventRoles);
-        setRegistrations(res.registrations);
-        setAuthorised(res.authorised);
-        setAuthError(null);
-      } catch (err) {
-        setAuthorised(false);
-        setProfile(null);
-        setEventRoles([]);
-        setRegistrations([]);
-        setAuthError(err instanceof Error ? err.message : 'Access denied');
-      } finally {
-        setLoading(false);
-      }
-      return;
-    }
-
-    if (!isSupabaseConfigured()) {
-      setLoading(false);
-      setAuthenticated(false);
-      setAuthorised(false);
-      setAuthError('Supabase environment variables are not configured.');
-      return;
-    }
-
-    const supabase = getSupabaseClient();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session) {
-      setAuthenticated(false);
-      setAuthorised(false);
-      setProfile(null);
-      setEventRoles([]);
-      setRegistrations([]);
-      setAuthError(null);
-      setLoading(false);
-      return;
-    }
-
-    setAuthenticated(true);
-    try {
-      const res = await verifyAuthorisedAccess();
-      setProfile(res.profile);
-      setEventRoles(res.eventRoles);
-      setRegistrations(res.registrations);
-      setAuthorised(res.authorised);
-      setAuthError(null);
-    } catch (err) {
-      setAuthorised(false);
-      setProfile(null);
-      setEventRoles([]);
-      setRegistrations([]);
-      setAuthError(err instanceof Error ? err.message : 'Access denied');
-    } finally {
-      setLoading(false);
-    }
+  const resetAuthState = useCallback((nextLoading: boolean) => {
+    resolvedUserIdRef.current = null;
+    setAuthenticated(false);
+    setAuthorised(false);
+    setProfile(null);
+    setEventRoles([]);
+    setRegistrations([]);
+    setAuthError(null);
+    setLoading(nextLoading);
   }, []);
 
+  const runRevalidate = useCallback(
+    async (options: { showLoading?: boolean } = {}) => {
+      if (inFlightRevalidateRef.current) {
+        return inFlightRevalidateRef.current;
+      }
+
+      const task = (async () => {
+        if (isLocalSandboxActive()) {
+          if (isLocalTestSignedOut()) {
+            resetAuthState(false);
+            return;
+          }
+          if (options.showLoading && resolvedUserIdRef.current !== 'local-sandbox') {
+            setLoading(true);
+          }
+          setAuthenticated(true);
+          try {
+            const res = await verifyAuthorisedAccess();
+            resolvedUserIdRef.current = 'local-sandbox';
+            setProfile(res.profile);
+            setEventRoles(res.eventRoles);
+            setRegistrations(res.registrations);
+            setAuthorised(res.authorised);
+            setAuthError(null);
+          } catch (err) {
+            resolvedUserIdRef.current = null;
+            setAuthorised(false);
+            setProfile(null);
+            setEventRoles([]);
+            setRegistrations([]);
+            setAuthError(err instanceof Error ? err.message : 'Access denied');
+          } finally {
+            setLoading(false);
+          }
+          return;
+        }
+
+        if (!isSupabaseConfigured()) {
+          resolvedUserIdRef.current = null;
+          setLoading(false);
+          setAuthenticated(false);
+          setAuthorised(false);
+          setAuthError('Supabase environment variables are not configured.');
+          return;
+        }
+
+        const supabase = getSupabaseClient();
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+
+        if (!session) {
+          resetAuthState(false);
+          return;
+        }
+
+        const userId = session.user.id;
+        const isSameResolvedUser = resolvedUserIdRef.current === userId;
+        if (options.showLoading && !isSameResolvedUser) {
+          setLoading(true);
+        }
+
+        setAuthenticated(true);
+        try {
+          const res = await verifyAuthorisedAccess();
+          resolvedUserIdRef.current = userId;
+          setProfile(res.profile);
+          setEventRoles(res.eventRoles);
+          setRegistrations(res.registrations);
+          setAuthorised(res.authorised);
+          setAuthError(null);
+        } catch (err) {
+          // Only drop an already-verified session on explicit 401/403 access denial;
+          // transient offline/network failures keep the verified UI mounted.
+          if (!isSameResolvedUser || isAuthRejectionError(err)) {
+            resolvedUserIdRef.current = null;
+            setAuthorised(false);
+            setProfile(null);
+            setEventRoles([]);
+            setRegistrations([]);
+            setAuthError(err instanceof Error ? err.message : 'Access denied');
+          }
+        } finally {
+          setLoading(false);
+        }
+      })().finally(() => {
+        inFlightRevalidateRef.current = null;
+      });
+
+      inFlightRevalidateRef.current = task;
+      return task;
+    },
+    [resetAuthState],
+  );
+
+  const revalidate = useCallback(() => runRevalidate({ showLoading: false }), [runRevalidate]);
+
   useEffect(() => {
-    revalidate();
+    void runRevalidate({ showLoading: false });
     if (isLocalSandboxActive() || !isSupabaseConfigured()) return;
     const supabase = getSupabaseClient();
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (!session) {
-        setAuthenticated(false);
-        setAuthorised(false);
-        setProfile(null);
-        setEventRoles([]);
-        setRegistrations([]);
-        setLoading(false);
-      } else {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!session || event === 'SIGNED_OUT') {
+        resetAuthState(false);
+        return;
+      }
+
+      const currentUserId = session.user.id;
+      if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') {
+        if (resolvedUserIdRef.current === currentUserId || inFlightRevalidateRef.current) {
+          return;
+        }
+        void runRevalidate({ showLoading: false });
+        return;
+      }
+
+      if (event === 'SIGNED_IN') {
+        // Supabase emits SIGNED_IN when regaining browser tab visibility for the same user;
+        // never flip loading=true or unmount the active dashboard for an already-resolved user.
+        if (resolvedUserIdRef.current === currentUserId) {
+          return;
+        }
         setLoading(true);
-        revalidate();
+        void runRevalidate({ showLoading: true });
+        return;
+      }
+
+      if (resolvedUserIdRef.current !== currentUserId) {
+        setLoading(true);
+        void runRevalidate({ showLoading: true });
       }
     });
 
-    // Periodic permission revalidation so role revocations take effect mid-session
+    // Periodic silent permission revalidation so role revocations take effect mid-session
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        revalidate();
+        void runRevalidate({ showLoading: false });
       }
     }, 120_000);
 
@@ -141,7 +198,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       subscription.unsubscribe();
       window.clearInterval(interval);
     };
-  }, [revalidate]);
+  }, [resetAuthState, runRevalidate]);
 
   const signOut = useCallback(async () => {
     if (isLocalSandboxActive()) {
@@ -149,12 +206,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } else if (isSupabaseConfigured()) {
       await signOutUser();
     }
-    setAuthenticated(false);
-    setAuthorised(false);
-    setProfile(null);
-    setEventRoles([]);
-    setRegistrations([]);
-  }, []);
+    resetAuthState(false);
+  }, [resetAuthState]);
 
   const hasRoleForEvent = useCallback(
     (eventId: string, role: EventRoleType) =>

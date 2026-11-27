@@ -22,9 +22,10 @@ npx supabase secrets set \
   ALLOWED_ORIGINS="https://your-app.vercel.app,http://localhost:5173" \
   GOOGLE_OAUTH_CLIENT_ID="your-client-id" \
   GOOGLE_OAUTH_CLIENT_SECRET="your-client-secret" \
-  GOOGLE_DRIVE_API_KEY="your-drive-api-key" \
   STORAGE_NODE_A_DRIVE_REFRESH_TOKEN="your-node-a-refresh-token" \
   STORAGE_NODE_A_DRIVE_FOLDER_ID="your-node-a-folder-id"
+# Optional for Debate Video checks if not relying on Node A OAuth fallback:
+#   GOOGLE_DRIVE_API_KEY="AIza..."
 
 npx supabase functions deploy --use-api
 ```

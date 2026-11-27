@@ -17,7 +17,7 @@ You do **not** need to pre-create rows in `auth.users`:
 ### Important Schema Rules & Constraints
 - **`profiles.email`**: Enforces `chk_email_lowercase` (`email::text = lower(email::text)`). Always wrap emails in `lower(trim('...'))`.
 - **`profiles.department`**: Use `public.normalize_medical_department('...')` (from `0006_canonical_departments.sql`) or canonical names from `public.departments` so departments match judge filters cleanly.
-- **`event_registrations`**: Unique on `(event_id, profile_id)`. `registration_source` accepts `'import'` or `'manual'`; `status` accepts `'active'` or `'removed'`.
+- **`event_registrations`**: Unique on `(event_id, profile_id)`. `registration_source` accepts `'import'` or `'manual'`; `status` accepts `'active'` or `'removed'`. Optional team columns (`0012_teams_and_extraction_version.sql`): `team_id` (`text`), `team_name` (`text`), `team_role` (`text`), `team_members` (`jsonb`).
 - **`event_roles`**: Unique on `(event_id, profile_id, role)`. `role` accepts `'judge'` or `'team_head'`. Global roles live on `profiles` (`is_platform_admin`, `is_chronicles_team`).
 - **Safe Repeat Runs**: All templates below use `INSERT ... ON CONFLICT ... DO UPDATE`, so re-running them will not fail or duplicate users.
 
@@ -42,7 +42,7 @@ Target tables and exact columns:
    - `preview_mode`: `'drive_preview'` or `'structured_copy'`
    - `status`: `'draft'`, `'active'`, `'closed'`, `'archived'`
    - Wait for existing event slugs if provided; otherwise `ON CONFLICT (slug) DO NOTHING`.
-3. `public.event_registrations` (`event_id`, `profile_id`, `registration_source`, `status`)
+3. `public.event_registrations` (`event_id`, `profile_id`, `registration_source`, `status`, optional `team_id`, `team_name`, `team_role`, `team_members`)
    - Joins `public.events` by `slug` and `public.profiles` by `lower(email)`.
    - `registration_source`: `'manual'` (or `'import'`). `status`: `'active'`.
    - Use `ON CONFLICT (event_id, profile_id) DO UPDATE SET status = 'active'`.
