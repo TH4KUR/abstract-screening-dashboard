@@ -28,3 +28,6 @@ npm run build
 
 See [docs/deployment-guide.md](docs/deployment-guide.md), [docs/sql-population-guide.md](docs/sql-population-guide.md), [docs/supabase-setup.md](docs/supabase-setup.md), and [docs/google-drive-node-setup.md](docs/google-drive-node-setup.md) for deployment, credential setup, and SQL bulk population.
 
+## License
+Licensed under the [MIT License](LICENSE) — Copyright © 2026 [Deekshith Vodela](https://www.linkedin.com/in/deekshithvodela/).
+

@@ -579,7 +579,7 @@ body.modal-scroll-locked {
   border-radius: var(--radius-lg);
   padding: var(--modal-pad);
   box-shadow: var(--shadow-modal);
-  max-height: calc(100dvh - 24px);
+  max-height: calc(100dvh - 32px);
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
