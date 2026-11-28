@@ -36,10 +36,11 @@ Target tables and exact columns:
    - `UNIQUE(email)` exists. Use `ON CONFLICT (email) DO UPDATE SET full_name = EXCLUDED.full_name, phone = COALESCE(EXCLUDED.phone, profiles.phone), college = COALESCE(EXCLUDED.college, profiles.college), department = COALESCE(EXCLUDED.department, profiles.department), is_platform_admin = profiles.is_platform_admin OR EXCLUDED.is_platform_admin, is_chronicles_team = profiles.is_chronicles_team OR EXCLUDED.is_chronicles_team, is_active = true`.
    - For `department`, wrap non-empty strings with `COALESCE(public.normalize_medical_department('...'), '...')` or `NULL`.
    - NOTE: Do NOT insert into `auth.users`. `auth_user_id` binds automatically on first Google sign-in.
-2. `public.events` (`slug`, `name`, `description`, `round_mode`, `submission_type`, `preview_mode`, `expose_in_chronicles`, `requires_abstract_title`, `requires_department`, `submission_deadline`, `status`, `allow_reevaluation`, `allow_cross_judge_scores`)
+2. `public.events` (`slug`, `name`, `description`, `round_mode`, `submission_type`, `preview_mode`, `expose_in_chronicles`, `requires_abstract_title`, `requires_department`, `submission_deadline`, `status`, `allow_reevaluation`, `allow_cross_judge_scores`, optional `accepted_extensions`, `finals_accepted_extensions`, `extra_upload_enabled`, `extra_upload_required`, `extra_upload_heading`, `extra_upload_description`, `extra_upload_accepted_extensions`, `extra_upload_max_file_size_bytes`)
    - `round_mode`: `'single_round'` or `'prelims_and_finals'`
    - `submission_type`: `'document'` or `'video_link'`
    - `preview_mode`: `'drive_preview'` or `'structured_copy'`
+   - `accepted_extensions`: PostgreSQL `text[]` subset of `.doc`, `.docx`, `.ppt`, `.pptx`, `.pdf`, `.jpg`, `.jpeg`, `.png`, `.webp`
    - `status`: `'draft'`, `'active'`, `'closed'`, `'archived'`
    - Wait for existing event slugs if provided; otherwise `ON CONFLICT (slug) DO NOTHING`.
 3. `public.event_registrations` (`event_id`, `profile_id`, `registration_source`, `status`, optional `team_id`, `team_name`, `team_role`, `team_members`)

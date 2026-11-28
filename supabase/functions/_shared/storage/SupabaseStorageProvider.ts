@@ -25,6 +25,7 @@ export class SupabaseStorageProvider implements StorageProvider {
     eventSlug: string;
     eventFolderName?: string;
     submissionRound: string;
+    subfolderName?: string;
     blindFilename: string;
     mimeType: string;
     bytes: Uint8Array;
@@ -34,7 +35,10 @@ export class SupabaseStorageProvider implements StorageProvider {
       params.eventFolderName ?? params.eventSlug,
       params.eventSlug,
     );
-    const path = `${roundFolder}/${eventFolder}/${params.blindFilename}`;
+    const extraFolder = params.subfolderName?.trim()
+      ? `/${sanitizeStorageSegment(params.subfolderName, 'Additional Files')}`
+      : '';
+    const path = `${roundFolder}/${eventFolder}${extraFolder}/${params.blindFilename}`;
     const { error } = await this.client.storage
       .from(this.node.bucket_or_folder_id)
       .upload(path, params.bytes, { contentType: params.mimeType, upsert: false });

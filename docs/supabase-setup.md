@@ -4,8 +4,8 @@
 
 ## 1. Primary Supabase Project & Schema Setup
 1. Create a Supabase project (PostgreSQL + Auth + Edge Functions).
-2. Run all **12 SQL migrations** in numeric order via Supabase CLI (`npx supabase db push --remote`) or **SQL Editor**:
-   - `supabase/migrations/0001_initial_schema.sql` through `supabase/migrations/0012_teams_and_extraction_version.sql`
+2. Run all **13 SQL migrations** in numeric order via Supabase CLI (`npx supabase db push --remote`) or **SQL Editor**:
+   - `supabase/migrations/0001_initial_schema.sql` through `supabase/migrations/0013_file_types_and_extra_upload.sql`
    - Optional baseline node placeholders: `supabase/seed.sql`
 
 ## 2. Google OAuth Configuration (Authentication)

@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { AlertTriangle, CheckCircle2, FileText, Video } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FileText, Paperclip, Video } from 'lucide-react';
 import {
   FINAL_SUBMISSION_ACK_TEXT,
   FINAL_SUBMISSION_WARNING,
 } from '../../config/constants';
+import { ALL_EXTENDED_FILE_EXTENSIONS, buildAcceptAttribute } from '../../config/fileTypes';
 import {
   CANONICAL_DEPARTMENTS,
   DEPARTMENT_CATEGORIES,
@@ -44,11 +45,21 @@ export function FinalSubmissionWizard({
     () => normalizeDepartment(defaultDepartment) ?? '',
   );
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [extraFile, setExtraFile] = useState<File | null>(null);
   const [driveUrl, setDriveUrl] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const extraEnabled = Boolean(event.extra_upload_enabled);
+  const extraRequired = Boolean(event.extra_upload_required);
+  const extraHeading = event.extra_upload_heading?.trim() || 'Additional File';
+  const extraAcceptedExts =
+    event.extra_upload_accepted_extensions && event.extra_upload_accepted_extensions.length > 0
+      ? event.extra_upload_accepted_extensions
+      : ALL_EXTENDED_FILE_EXTENSIONS;
+  const extraMaxBytes = event.extra_upload_max_file_size_bytes || 10 * 1024 * 1024;
 
   const deadlinePassed = deadline ? Date.now() > new Date(deadline).getTime() : false;
 
@@ -64,6 +75,18 @@ export function FinalSubmissionWizard({
     }
   };
 
+  const handleExtraFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] ?? null;
+    setExtraFile(file);
+    setValidationError(null);
+    if (file) {
+      const check = validateDocumentFileClient(file, extraAcceptedExts, extraMaxBytes);
+      if (!check.valid) {
+        setValidationError(check.error ?? 'Invalid additional file');
+      }
+    }
+  };
+
   const isTitleValid = !event.requires_abstract_title || abstractTitle.trim().length >= 3;
   const isDepartmentValid = !requiresDept || normalizeDepartment(department) !== null;
   const isDocValid =
@@ -71,6 +94,11 @@ export function FinalSubmissionWizard({
     selectedFile !== null &&
     validateDocumentFileClient(selectedFile, acceptedExts, maxBytes).valid;
   const isVideoValid = subType === 'video_link' && parseDriveFileIdClient(driveUrl) !== null;
+  const isExtraValid = !extraEnabled
+    ? true
+    : extraFile !== null
+      ? validateDocumentFileClient(extraFile, extraAcceptedExts, extraMaxBytes).valid
+      : !extraRequired;
 
   const canInitiateSubmit =
     online &&
@@ -79,6 +107,7 @@ export function FinalSubmissionWizard({
     isTitleValid &&
     isDepartmentValid &&
     (subType === 'document' ? isDocValid : isVideoValid) &&
+    isExtraValid &&
     acknowledged &&
     !submitting;
 
@@ -95,6 +124,7 @@ export function FinalSubmissionWizard({
           abstractTitle,
           department: canonicalDepartment,
           file: selectedFile,
+          extraFile: extraEnabled ? extraFile : null,
           acknowledged,
         });
       } else {
@@ -104,6 +134,7 @@ export function FinalSubmissionWizard({
           abstractTitle,
           department: canonicalDepartment,
           driveUrl,
+          extraFile: extraEnabled ? extraFile : null,
           acknowledged,
         });
       }
@@ -238,7 +269,7 @@ export function FinalSubmissionWizard({
               id={`file-${event.id}-${submissionRound}`}
               className="input"
               type="file"
-              accept={acceptedExts.join(',')}
+              accept={buildAcceptAttribute(acceptedExts)}
               onChange={handleFileChange}
               disabled={deadlinePassed || submitting}
             />
@@ -270,6 +301,56 @@ export function FinalSubmissionWizard({
               Upload your video to Google Drive and set sharing to{' '}
               <strong>Anyone with the link – Viewer</strong> before submitting. Our server verifies
               permissions automatically.
+            </div>
+          </div>
+        )}
+
+        {extraEnabled && (
+          <div
+            style={{
+              padding: '12px 14px',
+              borderRadius: '6px',
+              border: '1px solid var(--border)',
+              background: '#fafcfd',
+            }}
+          >
+            <label className="field-label" htmlFor={`extra-file-${event.id}-${submissionRound}`}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <Paperclip size={15} />
+                <span>{extraHeading}</span>
+                <span>{extraRequired ? '*' : '(Optional)'}</span>
+              </span>
+            </label>
+            {event.extra_upload_description && (
+              <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', marginBottom: '8px' }}>
+                {event.extra_upload_description}
+              </p>
+            )}
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                id={`extra-file-${event.id}-${submissionRound}`}
+                className="input"
+                type="file"
+                style={{ flex: '1 1 220px' }}
+                accept={buildAcceptAttribute(extraAcceptedExts)}
+                onChange={handleExtraFileChange}
+                disabled={deadlinePassed || submitting}
+              />
+              {extraFile && !extraRequired && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setExtraFile(null);
+                    setValidationError(null);
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
+              Accepted formats: {extraAcceptedExts.join(', ')} • Max size: {formatBytes(extraMaxBytes)}
             </div>
           </div>
         )}

@@ -102,6 +102,14 @@ interface SandboxState {
     extraction_version?: number;
     structured_content: JudgeSubmissionItem['structured_content'];
     structured_status: JudgeSubmissionItem['structured_status'];
+    extra_file?: {
+      heading: string;
+      drive_file_id: string;
+      drive_folder_id: string;
+      drive_preview_url: string;
+      original_filename: string;
+      file_size_bytes: number;
+    } | null;
   }>;
   evaluations: Array<{
     id: string;
@@ -1007,6 +1015,24 @@ export const localSandbox = {
       finals_accepted_extensions: payload.finals_accepted_extensions ?? ['.doc', '.docx'],
       finals_max_file_size_bytes: payload.finals_max_file_size_bytes ?? 5 * 1024 * 1024,
       finals_deadline: payload.finals_deadline ?? null,
+      extra_upload_enabled: payload.extra_upload_enabled ?? false,
+      extra_upload_required: payload.extra_upload_required ?? false,
+      extra_upload_heading: payload.extra_upload_heading ?? null,
+      extra_upload_description: payload.extra_upload_description ?? null,
+      extra_upload_accepted_extensions:
+        payload.extra_upload_accepted_extensions ?? [
+          '.doc',
+          '.docx',
+          '.ppt',
+          '.pptx',
+          '.pdf',
+          '.jpg',
+          '.jpeg',
+          '.png',
+          '.webp',
+        ],
+      extra_upload_max_file_size_bytes:
+        payload.extra_upload_max_file_size_bytes ?? 10 * 1024 * 1024,
       status: payload.status ?? 'active',
       allow_reevaluation: payload.allow_reevaluation ?? true,
       allow_cross_judge_scores: payload.allow_cross_judge_scores ?? false,
@@ -1260,6 +1286,32 @@ export const localSandbox = {
         drive_url: s.drive_url,
         submitted_at: s.submitted_at,
         reopen_reason: s.reopen_reason,
+        submission_files: [
+          {
+            id: `${s.id}-primary`,
+            file_slot: 'primary' as const,
+            slot_heading: null,
+            original_filename: s.original_filename,
+            file_size_bytes: s.file_size_bytes,
+            drive_preview_url: s.drive_url,
+            uploaded_at: s.submitted_at,
+            is_current: true,
+          },
+          ...(s.extra_file
+            ? [
+                {
+                  id: `${s.id}-extra`,
+                  file_slot: 'extra' as const,
+                  slot_heading: s.extra_file.heading,
+                  original_filename: s.extra_file.original_filename,
+                  file_size_bytes: s.extra_file.file_size_bytes,
+                  drive_preview_url: s.extra_file.drive_preview_url,
+                  uploaded_at: s.submitted_at,
+                  is_current: true,
+                },
+              ]
+            : []),
+        ],
       }));
   },
 
@@ -1269,12 +1321,17 @@ export const localSandbox = {
     abstractTitle: string;
     department?: string | null;
     file: File;
+    extraFile?: File | null;
   }): { submission: ParticipantSubmissionView; blind_code: string } {
     const profile = getCurrentProfile()!;
     const ev = state.events.find((e) => e.id === params.eventId);
     const canonicalDepartment = params.department ? normalizeDepartment(params.department) : null;
     if (ev?.requires_department !== false && !canonicalDepartment) {
       throw new Error('Please select a canonical medical college / hospital department.');
+    }
+    const extraHeading = ev?.extra_upload_heading?.trim() || 'Additional Files';
+    if (ev?.extra_upload_enabled && ev.extra_upload_required && !params.extraFile) {
+      throw new Error(`"${extraHeading}" file upload is required for this event.`);
     }
     const code = Math.random().toString(36).substring(2, 7).toUpperCase().padEnd(5, 'X');
     const id = `sub-${Date.now()}`;
@@ -1311,6 +1368,16 @@ export const localSandbox = {
           text: `Local sandbox submission received for "${params.abstractTitle.trim()}" (${params.file.name}).`,
         },
       ],
+      extra_file: params.extraFile
+        ? {
+            heading: extraHeading,
+            drive_file_id: '1LocalDemoExtraFile',
+            drive_folder_id: `1DemoLocalFolder_${extraHeading.replace(/\s+/g, '_')}`,
+            drive_preview_url: 'about:blank',
+            original_filename: params.extraFile.name,
+            file_size_bytes: params.extraFile.size,
+          }
+        : null,
     };
 
     if (existingIdx >= 0) {
@@ -1345,6 +1412,7 @@ export const localSandbox = {
     abstractTitle: string;
     department?: string | null;
     driveUrl: string;
+    extraFile?: File | null;
   }) {
     const lowerUrl = params.driveUrl.toLowerCase();
     if (lowerUrl.includes('private') || lowerUrl.includes('restricted')) {
@@ -1357,6 +1425,10 @@ export const localSandbox = {
     const canonicalDepartment = params.department ? normalizeDepartment(params.department) : null;
     if (ev?.requires_department !== false && !canonicalDepartment) {
       throw new Error('Please select a canonical medical college / hospital department.');
+    }
+    const extraHeading = ev?.extra_upload_heading?.trim() || 'Additional Files';
+    if (ev?.extra_upload_enabled && ev.extra_upload_required && !params.extraFile) {
+      throw new Error(`"${extraHeading}" file upload is required for this event.`);
     }
     const code = Math.random().toString(36).substring(2, 7).toUpperCase().padEnd(5, 'X');
     const id = `sub-${Date.now()}`;
@@ -1380,6 +1452,16 @@ export const localSandbox = {
       file_size_bytes: 0,
       structured_status: 'not_applicable',
       structured_content: null,
+      extra_file: params.extraFile
+        ? {
+            heading: extraHeading,
+            drive_file_id: '1LocalDemoVideoExtraFile',
+            drive_folder_id: `1DemoLocalFolder_${extraHeading.replace(/\s+/g, '_')}`,
+            drive_preview_url: 'about:blank',
+            original_filename: params.extraFile.name,
+            file_size_bytes: params.extraFile.size,
+          }
+        : null,
     };
     state.submissions.push(record);
     return { submission: record as unknown as ParticipantSubmissionView };
@@ -1426,6 +1508,10 @@ export const localSandbox = {
           structured_content: s.structured_content,
           extracted_media: null,
           structured_status: s.structured_status,
+          extra_file_heading: s.extra_file?.heading ?? null,
+          extra_drive_file_id: s.extra_file?.drive_file_id ?? null,
+          extra_drive_preview_url: s.extra_file?.drive_preview_url ?? null,
+          extra_original_filename: s.extra_file?.original_filename ?? null,
           my_evaluation_id: myEval?.id ?? null,
           my_total_weighted_score: myEval?.total_weighted_score ?? null,
           my_overall_comment: myEval?.overall_comment ?? null,
@@ -1483,6 +1569,7 @@ export const localSandbox = {
           submission_version: s.submission_version,
           reopen_reason: s.reopen_reason,
           drive_folder_id: s.drive_folder_id ?? null,
+          extra_drive_folder_id: s.extra_file?.drive_folder_id ?? null,
           submission_type: round === 'finals' ? ev.finals_submission_type : ev.submission_type,
           preview_mode: ev.preview_mode,
           drive_file_id: s.drive_file_id,
@@ -1492,6 +1579,10 @@ export const localSandbox = {
           structured_content: s.structured_content,
           extracted_media: null,
           structured_status: s.structured_status,
+          extra_file_heading: s.extra_file?.heading ?? null,
+          extra_drive_file_id: s.extra_file?.drive_file_id ?? null,
+          extra_drive_preview_url: s.extra_file?.drive_preview_url ?? null,
+          extra_original_filename: s.extra_file?.original_filename ?? null,
           evaluations: evals,
         };
       });

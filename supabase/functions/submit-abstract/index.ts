@@ -22,6 +22,7 @@ Deno.serve(async (req) => {
   let reservedSubmissionId: string | null = null;
   let restoredReopenedId: string | null = null;
   let uploadedObjectId: string | null = null;
+  let uploadedExtraObjectId: string | null = null;
   let usedNode: StorageNodeRecord | null = null;
   const uploadedSupportingIds: string[] = [];
 
@@ -38,6 +39,7 @@ Deno.serve(async (req) => {
     const rawDepartment = String(formData.get('department') ?? '').trim();
     const acknowledged = String(formData.get('acknowledged') ?? '') === 'true';
     const file = formData.get('file');
+    const extraFile = formData.get('extra_file');
 
     if (!eventId || !['prelims', 'finals'].includes(submissionRound)) {
       throw new HttpError('Invalid event or submission round', 400, 'INVALID_INPUT');
@@ -137,6 +139,44 @@ Deno.serve(async (req) => {
       maxBytes,
     );
 
+    const extraUploadEnabled = Boolean(event.extra_upload_enabled);
+    const extraUploadRequired = Boolean(event.extra_upload_required);
+    const extraHeading =
+      String(event.extra_upload_heading ?? '').trim() || 'Additional Files';
+
+    if (extraUploadEnabled && extraUploadRequired && !(extraFile instanceof File)) {
+      throw new HttpError(
+        `"${extraHeading}" file upload is required for this event.`,
+        400,
+        'EXTRA_FILE_REQUIRED',
+      );
+    }
+    if (!extraUploadEnabled && extraFile instanceof File) {
+      throw new HttpError(
+        'Additional file upload is not enabled for this event.',
+        400,
+        'EXTRA_UPLOAD_DISABLED',
+      );
+    }
+
+    let extraFileBytes: Uint8Array | null = null;
+    let validatedExtra: Awaited<ReturnType<typeof validateDocumentBytes>> | null = null;
+    if (extraUploadEnabled && extraFile instanceof File) {
+      const extraAcceptedExts: string[] = Array.isArray(event.extra_upload_accepted_extensions) &&
+        event.extra_upload_accepted_extensions.length > 0
+        ? event.extra_upload_accepted_extensions
+        : ['.doc', '.docx', '.ppt', '.pptx', '.pdf', '.jpg', '.jpeg', '.png', '.webp'];
+      const extraMaxBytes = Number(event.extra_upload_max_file_size_bytes || 10 * 1024 * 1024);
+      extraFileBytes = new Uint8Array(await extraFile.arrayBuffer());
+      validatedExtra = await validateDocumentBytes(
+        extraFileBytes,
+        extraFile.name,
+        extraFile.type,
+        extraAcceptedExts,
+        extraMaxBytes,
+      );
+    }
+
     // Clean up stale abandoned 'uploading' locks older than 5 minutes
     const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
     await adminClient
@@ -225,7 +265,7 @@ Deno.serve(async (req) => {
     // Route & upload to active storage node
     const { node, provider, thresholds } = await selectRoutableStorageNode(
       adminClient,
-      fileBytes.length,
+      fileBytes.length + (extraFileBytes?.length ?? 0),
     );
     usedNode = node;
 
@@ -257,13 +297,37 @@ Deno.serve(async (req) => {
     });
     uploadedObjectId = uploaded.objectPathOrFileId;
 
-    // Kakatiya Chronicles: extract structured plain-text paragraphs + images
+    let extraUploaded: Awaited<ReturnType<typeof provider.uploadBlindDocument>> | null = null;
+    if (extraFile instanceof File && extraFileBytes && validatedExtra) {
+      const extraFilename = buildSubmissionFilename({
+        title: abstractTitle,
+        version: nextVersion,
+        extension: validatedExtra.extension,
+        blindCode,
+        existingTitles,
+      });
+      extraUploaded = await provider.uploadBlindDocument({
+        eventSlug: event.slug,
+        eventFolderName,
+        submissionRound,
+        subfolderName: extraHeading,
+        blindFilename: extraFilename,
+        mimeType: validatedExtra.mimeType,
+        bytes: extraFileBytes,
+      });
+      uploadedExtraObjectId = extraUploaded.objectPathOrFileId;
+    }
+
+    // Kakatiya Chronicles: extract structured plain-text paragraphs + images (Word files only)
     let structuredContent: unknown = null;
     let extractedMedia: unknown = null;
     let structuredStatus: 'not_applicable' | 'ready' | 'failed' = 'not_applicable';
     let structuredError: string | null = null;
 
-    if (event.expose_in_chronicles || event.preview_mode === 'structured_copy') {
+    if (
+      (event.expose_in_chronicles || event.preview_mode === 'structured_copy') &&
+      (validated.extension === '.doc' || validated.extension === '.docx')
+    ) {
       try {
         let docxBytes = fileBytes;
         if (validated.extension === '.doc') {
@@ -363,6 +427,8 @@ Deno.serve(async (req) => {
     const { error: fileRecErr } = await adminClient.from('submission_files').insert({
       submission_id: reservedSubmissionId,
       storage_node_id: node.id,
+      file_slot: 'primary',
+      slot_heading: null,
       submission_version: nextVersion,
       bucket_or_folder_id: uploaded.bucketOrFolderId,
       object_path_or_file_id: uploaded.objectPathOrFileId,
@@ -381,6 +447,33 @@ Deno.serve(async (req) => {
 
     if (fileRecErr) {
       throw new Error(`Failed saving file metadata: ${fileRecErr.message}`);
+    }
+
+    if (extraUploaded && extraFile instanceof File && validatedExtra) {
+      const { error: extraFileErr } = await adminClient.from('submission_files').insert({
+        submission_id: reservedSubmissionId,
+        storage_node_id: node.id,
+        file_slot: 'extra',
+        slot_heading: extraHeading,
+        submission_version: nextVersion,
+        bucket_or_folder_id: extraUploaded.bucketOrFolderId,
+        object_path_or_file_id: extraUploaded.objectPathOrFileId,
+        drive_preview_url: extraUploaded.previewUrl,
+        original_filename: extraFile.name,
+        mime_type: validatedExtra.mimeType,
+        file_size_bytes: extraUploaded.sizeBytes,
+        sha256_checksum: validatedExtra.sha256,
+        structured_content: null,
+        extracted_media: null,
+        structured_status: 'not_applicable',
+        structured_error: null,
+        extraction_version: 1,
+        is_current: true,
+      });
+
+      if (extraFileErr) {
+        throw new Error(`Failed saving additional file metadata: ${extraFileErr.message}`);
+      }
     }
 
     const submittedAt = new Date().toISOString();
@@ -406,22 +499,32 @@ Deno.serve(async (req) => {
       throw new Error(`Failed finalizing submission: ${finalErr?.message}`);
     }
 
+    const totalUploadedBytes = uploaded.sizeBytes + (extraUploaded?.sizeBytes ?? 0);
     await recordUploadUsageAndThresholds(
       adminClient,
       node,
       reservedSubmissionId,
-      uploaded.sizeBytes,
+      totalUploadedBytes,
       thresholds,
     );
 
-    if (node.provider_type === 'google_drive' && uploaded.bucketOrFolderId) {
-      await syncDriveFolderPermissions(adminClient, {
-        nodeId: node.id,
-        eventId,
-        folderId: uploaded.bucketOrFolderId,
-      }).catch((syncErr) =>
-        console.warn('[submit-abstract] folder permission sync warning:', syncErr),
+    if (node.provider_type === 'google_drive') {
+      const folderIdsToSync = Array.from(
+        new Set(
+          [uploaded.bucketOrFolderId, extraUploaded?.bucketOrFolderId].filter(
+            (id): id is string => Boolean(id),
+          ),
+        ),
       );
+      for (const fId of folderIdsToSync) {
+        await syncDriveFolderPermissions(adminClient, {
+          nodeId: node.id,
+          eventId,
+          folderId: fId,
+        }).catch((syncErr) =>
+          console.warn('[submit-abstract] folder permission sync warning:', syncErr),
+        );
+      }
     }
 
     await adminClient.from('audit_logs').insert({
@@ -436,7 +539,9 @@ Deno.serve(async (req) => {
         department: canonicalDepartment,
         version: nextVersion,
         storage_node: node.node_key,
-        file_size_bytes: uploaded.sizeBytes,
+        file_size_bytes: totalUploadedBytes,
+        has_extra_file: Boolean(extraUploaded),
+        extra_file_heading: extraUploaded ? extraHeading : null,
       },
     });
 
@@ -453,9 +558,14 @@ Deno.serve(async (req) => {
   } catch (err) {
     // Rollback reserved slot and orphaned files using hoisted client (never re-auth on error)
     try {
-      if (usedNode && uploadedObjectId) {
+      if (usedNode) {
         const provider = createProviderForNode(usedNode);
-        await provider.deleteObject(uploadedObjectId).catch(() => undefined);
+        if (uploadedObjectId) {
+          await provider.deleteObject(uploadedObjectId).catch(() => undefined);
+        }
+        if (uploadedExtraObjectId) {
+          await provider.deleteObject(uploadedExtraObjectId).catch(() => undefined);
+        }
         await Promise.all(
           uploadedSupportingIds.map((supId) => provider.deleteObject(supId).catch(() => undefined)),
         );

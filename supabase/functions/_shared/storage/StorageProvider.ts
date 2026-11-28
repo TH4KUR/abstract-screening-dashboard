@@ -24,6 +24,7 @@ export interface StorageProvider {
     eventSlug: string;
     eventFolderName?: string;
     submissionRound: string;
+    subfolderName?: string;
     blindFilename: string;
     mimeType: string;
     bytes: Uint8Array;

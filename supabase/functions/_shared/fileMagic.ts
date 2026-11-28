@@ -1,28 +1,111 @@
 import JSZip from 'npm:jszip@3.10.1';
 
+export type SupportedDocumentExtension =
+  | '.doc'
+  | '.docx'
+  | '.ppt'
+  | '.pptx'
+  | '.pdf'
+  | '.jpg'
+  | '.jpeg'
+  | '.png'
+  | '.webp';
+
 export interface ValidatedDocumentInfo {
-  extension: '.doc' | '.docx';
+  extension: SupportedDocumentExtension;
   mimeType: string;
   sha256: string;
 }
 
 const OLE2_HEADER = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 const ZIP_HEADER = [0x50, 0x4b, 0x03, 0x04];
+const JPEG_HEADER = [0xff, 0xd8, 0xff];
+const PNG_HEADER = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const RIFF_HEADER = [0x52, 0x49, 0x46, 0x46];
+const WEBP_MARKER = [0x57, 0x45, 0x42, 0x50];
+const PDF_MARKER = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
 
-function matchesHeader(bytes: Uint8Array, expected: number[]): boolean {
-  if (bytes.length < expected.length) return false;
-  return expected.every((val, idx) => bytes[idx] === val);
+const ALL_SUPPORTED_EXTENSIONS: SupportedDocumentExtension[] = [
+  '.doc',
+  '.docx',
+  '.ppt',
+  '.pptx',
+  '.pdf',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+];
+
+function matchesHeader(bytes: Uint8Array, expected: number[], offset = 0): boolean {
+  if (bytes.length < offset + expected.length) return false;
+  return expected.every((val, idx) => bytes[offset + idx] === val);
+}
+
+function findSignatureInPrefix(bytes: Uint8Array, marker: number[], maxScan = 1024): boolean {
+  const limit = Math.min(bytes.length - marker.length, maxScan);
+  for (let i = 0; i <= limit; i++) {
+    if (matchesHeader(bytes, marker, i)) return true;
+  }
+  return false;
 }
 
 export async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
-  const hashBuffer = await crypto.subtle.digest('SHA-256', bytes);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes));
   return Array.from(new Uint8Array(hashBuffer))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
 }
 
-const MAX_DOCX_UNCOMPRESSED_BYTES = 25 * 1024 * 1024;
-const MAX_DOCX_ENTRIES = 500;
+const MAX_OOXML_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
+const MAX_OOXML_ENTRIES = 1000;
+
+function resolveExtension(filename: string): SupportedDocumentExtension | null {
+  const lower = filename.toLowerCase().trim();
+  const sorted = [...ALL_SUPPORTED_EXTENSIONS].sort((a, b) => b.length - a.length);
+  return sorted.find((ext) => lower.endsWith(ext)) ?? null;
+}
+
+function assertAllowedMime(declaredMime: string, allowed: string[], ext: string): void {
+  const normalized = declaredMime.toLowerCase().trim();
+  if (!allowed.includes(normalized)) {
+    throw new Error(`Unexpected MIME type "${declaredMime}" for ${ext} file.`);
+  }
+}
+
+async function validateOoxmlArchive(
+  bytes: Uint8Array,
+  ext: '.docx' | '.pptx',
+  requiredEntry: string,
+): Promise<void> {
+  if (!matchesHeader(bytes, ZIP_HEADER)) {
+    throw new Error(`Invalid ${ext} file signature (expected OOXML ZIP archive).`);
+  }
+  try {
+    const zip = await JSZip.loadAsync(bytes);
+    const entries = Object.values(zip.files);
+    if (entries.length > MAX_OOXML_ENTRIES) {
+      throw new Error(`Invalid ${ext} archive: too many embedded entries.`);
+    }
+    let uncompressedTotal = 0;
+    for (const entry of entries) {
+      const meta = (entry as unknown as { _data?: { uncompressedSize?: number } })._data;
+      uncompressedTotal += Number(meta?.uncompressedSize ?? 0);
+      if (uncompressedTotal > MAX_OOXML_UNCOMPRESSED_BYTES) {
+        throw new Error('Archive exceeds maximum safe uncompressed size limit (100 MB).');
+      }
+    }
+    const hasContentTypes = Boolean(zip.file('[Content_Types].xml'));
+    const hasRequired = Boolean(zip.file(requiredEntry));
+    if (!hasContentTypes || !hasRequired) {
+      throw new Error(`Invalid ${ext} structure: missing ${requiredEntry} or [Content_Types].xml.`);
+    }
+  } catch (err) {
+    throw new Error(
+      err instanceof Error ? err.message : `Unable to parse ${ext} archive`,
+    );
+  }
+}
 
 export async function validateDocumentBytes(
   bytes: Uint8Array,
@@ -39,68 +122,106 @@ export async function validateDocumentBytes(
     throw new Error(`File exceeds maximum allowed size of ${limitMb} MB`);
   }
 
-  const lower = originalFilename.toLowerCase().trim();
-  const ext = lower.endsWith('.docx') ? '.docx' : lower.endsWith('.doc') ? '.doc' : null;
+  const ext = resolveExtension(originalFilename);
   if (!ext) {
-    throw new Error('Unsupported file extension. Only .doc and .docx files are accepted.');
+    throw new Error(
+      'Unsupported file extension. Supported extensions: .doc, .docx, .ppt, .pptx, .pdf, .jpg, .jpeg, .png, .webp.',
+    );
   }
 
-  const normalizedAccepted = acceptedExtensions.map((e) => e.toLowerCase().trim());
+  const normalizedAccepted = acceptedExtensions.map((e) => {
+    const clean = e.toLowerCase().trim();
+    return clean.startsWith('.') ? clean : `.${clean}`;
+  });
   if (!normalizedAccepted.includes(ext)) {
     throw new Error(`Extension ${ext} is not accepted for this event.`);
   }
 
-  if (ext === '.doc') {
-    if (!matchesHeader(bytes, OLE2_HEADER)) {
-      throw new Error('Invalid .doc file signature (expected OLE2 compound binary document).');
-    }
-    const allowedMimes = [
-      'application/msword',
-      'application/octet-stream',
-      'application/vnd.ms-word',
-      '',
-    ];
-    if (!allowedMimes.includes(declaredMime.toLowerCase())) {
-      throw new Error(`Unexpected MIME type "${declaredMime}" for .doc file.`);
-    }
-  } else {
-    if (!matchesHeader(bytes, ZIP_HEADER)) {
-      throw new Error('Invalid .docx file signature (expected OOXML ZIP archive).');
-    }
-    try {
-      const zip = await JSZip.loadAsync(bytes);
-      const entries = Object.values(zip.files);
-      if (entries.length > MAX_DOCX_ENTRIES) {
-        throw new Error('Invalid .docx archive: too many embedded entries.');
+  let canonicalMime = 'application/octet-stream';
+
+  switch (ext) {
+    case '.doc':
+      if (!matchesHeader(bytes, OLE2_HEADER)) {
+        throw new Error('Invalid .doc file signature (expected OLE2 compound binary document).');
       }
-      let uncompressedTotal = 0;
-      for (const entry of entries) {
-        const meta = (entry as unknown as { _data?: { uncompressedSize?: number } })._data;
-        uncompressedTotal += Number(meta?.uncompressedSize ?? 0);
-        if (uncompressedTotal > MAX_DOCX_UNCOMPRESSED_BYTES) {
-          throw new Error('Archive exceeds maximum safe uncompressed size limit (25 MB).');
-        }
-      }
-      const hasContentTypes = Boolean(zip.file('[Content_Types].xml'));
-      const hasWordDoc = Boolean(zip.file('word/document.xml'));
-      if (!hasContentTypes || !hasWordDoc) {
-        throw new Error('Invalid .docx structure: missing word/document.xml or [Content_Types].xml.');
-      }
-    } catch (err) {
-      throw new Error(
-        err instanceof Error ? err.message : 'Unable to parse .docx archive',
+      assertAllowedMime(
+        declaredMime,
+        ['application/msword', 'application/octet-stream', 'application/vnd.ms-word', ''],
+        ext,
       );
-    }
+      canonicalMime = 'application/msword';
+      break;
+
+    case '.docx':
+      await validateOoxmlArchive(bytes, '.docx', 'word/document.xml');
+      canonicalMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      break;
+
+    case '.ppt':
+      if (!matchesHeader(bytes, OLE2_HEADER)) {
+        throw new Error('Invalid .ppt file signature (expected OLE2 PowerPoint presentation).');
+      }
+      assertAllowedMime(
+        declaredMime,
+        [
+          'application/vnd.ms-powerpoint',
+          'application/mspowerpoint',
+          'application/powerpoint',
+          'application/octet-stream',
+          '',
+        ],
+        ext,
+      );
+      canonicalMime = 'application/vnd.ms-powerpoint';
+      break;
+
+    case '.pptx':
+      await validateOoxmlArchive(bytes, '.pptx', 'ppt/presentation.xml');
+      canonicalMime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+      break;
+
+    case '.pdf':
+      if (!findSignatureInPrefix(bytes, PDF_MARKER)) {
+        throw new Error('Invalid .pdf file signature (expected %PDF- header).');
+      }
+      assertAllowedMime(declaredMime, ['application/pdf', 'application/octet-stream', ''], ext);
+      canonicalMime = 'application/pdf';
+      break;
+
+    case '.jpg':
+    case '.jpeg':
+      if (!matchesHeader(bytes, JPEG_HEADER)) {
+        throw new Error(`Invalid ${ext} file signature (expected JPEG SOI bytes).`);
+      }
+      assertAllowedMime(
+        declaredMime,
+        ['image/jpeg', 'image/jpg', 'image/pjpeg', 'application/octet-stream', ''],
+        ext,
+      );
+      canonicalMime = 'image/jpeg';
+      break;
+
+    case '.png':
+      if (!matchesHeader(bytes, PNG_HEADER)) {
+        throw new Error('Invalid .png file signature (expected PNG header).');
+      }
+      assertAllowedMime(declaredMime, ['image/png', 'application/octet-stream', ''], ext);
+      canonicalMime = 'image/png';
+      break;
+
+    case '.webp':
+      if (!matchesHeader(bytes, RIFF_HEADER, 0) || !matchesHeader(bytes, WEBP_MARKER, 8)) {
+        throw new Error('Invalid .webp file signature (expected RIFF WEBP header).');
+      }
+      assertAllowedMime(declaredMime, ['image/webp', 'application/octet-stream', ''], ext);
+      canonicalMime = 'image/webp';
+      break;
   }
 
   const sha256 = await computeSha256Hex(bytes);
   return {
     extension: ext,
-    mimeType:
-      ext === '.docx'
-        ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-        : 'application/msword',
+    mimeType: canonicalMime,
     sha256,
   };
 }
-

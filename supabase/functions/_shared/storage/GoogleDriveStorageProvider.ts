@@ -40,6 +40,7 @@ export class GoogleDriveStorageProvider implements StorageProvider {
     eventSlug: string;
     eventFolderName?: string;
     submissionRound: string;
+    subfolderName?: string;
     blindFilename: string;
     mimeType: string;
     bytes: Uint8Array;
@@ -48,9 +49,15 @@ export class GoogleDriveStorageProvider implements StorageProvider {
       params.submissionRound,
       params.eventFolderName ?? params.eventSlug,
     );
+    const targetFolderId = params.subfolderName?.trim()
+      ? await this.client.ensureSubfolder(
+          eventFolderId,
+          sanitizeStorageSegment(params.subfolderName, 'Additional Files'),
+        )
+      : eventFolderId;
 
     const uploaded = await this.client.uploadFile(
-      eventFolderId,
+      targetFolderId,
       params.blindFilename,
       params.mimeType,
       params.bytes,
@@ -60,7 +67,7 @@ export class GoogleDriveStorageProvider implements StorageProvider {
 
     return {
       objectPathOrFileId: uploaded.id,
-      bucketOrFolderId: eventFolderId,
+      bucketOrFolderId: targetFolderId,
       previewUrl: `https://drive.google.com/file/d/${uploaded.id}/preview`,
       sizeBytes: uploaded.size || params.bytes.length,
     };

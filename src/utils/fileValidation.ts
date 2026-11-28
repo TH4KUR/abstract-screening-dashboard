@@ -9,7 +9,10 @@ export function validateDocumentFileClient(
   maxBytes: number,
 ): FileValidationResult {
   const lower = file.name.toLowerCase().trim();
-  const normalizedAccepted = acceptedExtensions.map((e) => e.toLowerCase().trim());
+  const normalizedAccepted = acceptedExtensions.map((e) => {
+    const clean = e.toLowerCase().trim();
+    return clean.startsWith('.') ? clean : `.${clean}`;
+  });
   const matchedExt = normalizedAccepted.find((ext) => lower.endsWith(ext));
 
   if (!matchedExt) {

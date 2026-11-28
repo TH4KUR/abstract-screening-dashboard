@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ExternalLink, Maximize2, Minimize2, AlertCircle, Film, FileText } from 'lucide-react';
+import { ExternalLink, Maximize2, Minimize2, AlertCircle } from 'lucide-react';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { buildDriveOpenUrl, buildDrivePreviewUrl } from '../../utils/driveUrl';
 
@@ -64,10 +64,6 @@ export function DriveEmbedViewer({
       className={`preview-frame-box${isVideo ? ' is-video' : ''}${fullscreen ? ' fullscreen' : ''}`}
     >
       <div className="preview-frame-toolbar">
-        <div className="preview-frame-toolbar-label">
-          {isVideo ? <Film size={14} aria-hidden="true" /> : <FileText size={14} aria-hidden="true" />}
-          <span>{isVideo ? 'Google Drive Video Preview' : 'Document Preview'}</span>
-        </div>
         <div className="preview-frame-toolbar-actions">
           {openUrl && (
             <a
@@ -101,7 +97,7 @@ export function DriveEmbedViewer({
             <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
               {isVideo
                 ? 'Loading Google Drive video player (processing delays may occur for newly uploaded videos)...'
-                : 'Loading document preview...'}
+                : 'Loading file preview...'}
             </p>
           </div>
         )}

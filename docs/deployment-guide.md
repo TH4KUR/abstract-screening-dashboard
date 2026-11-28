@@ -60,14 +60,14 @@ npx supabase login
 npx supabase link --project-ref <YOUR_PROJECT_REF>
 npx supabase db push --remote
 ```
-When asked for your database password, enter the Database Password you created in Step 1. Passing `--remote` tells the Supabase CLI to apply the schema to your linked cloud Supabase project instead of a local Docker database. Running `supabase db push --remote` automatically executes all 12 schema files (`0001` through `0012`) in order.
+When asked for your database password, enter the Database Password you created in Step 1. Passing `--remote` tells the Supabase CLI to apply the schema to your linked cloud Supabase project instead of a local Docker database. Running `supabase db push --remote` automatically executes all 13 schema files (`0001` through `0013`) in order.
 
 Then open **Supabase Dashboard → SQL Editor → New Query**, paste the contents of `supabase/seed.sql`, and click **Run** *(this inserts baseline standby rows for Storage Node A and Node B so you can activate Node A in Step 8)*.
 
 ### Option B — Manual Setup in Supabase Web Dashboard (No CLI Needed)
 
 1. In Supabase Dashboard left sidebar, click **SQL Editor** → **New query**.
-2. Open each file in `supabase/migrations/` **one by one in exact numeric order (`0001` first, `0012` last)**, paste its SQL into the editor, and click **Run**:
+2. Open each file in `supabase/migrations/` **one by one in exact numeric order (`0001` first, `0013` last)**, paste its SQL into the editor, and click **Run**:
    1. `supabase/migrations/0001_initial_schema.sql`
    2. `supabase/migrations/0002_rls_and_security_functions.sql`
    3. `supabase/migrations/0003_analytics_and_team_head_rpcs.sql`
@@ -80,6 +80,7 @@ Then open **Supabase Dashboard → SQL Editor → New Query**, paste the content
    10. `supabase/migrations/0010_external_delegate_sources.sql`
    11. `supabase/migrations/0011_restrict_team_head_drive_folders.sql`
    12. `supabase/migrations/0012_teams_and_extraction_version.sql`
+   13. `supabase/migrations/0013_file_types_and_extra_upload.sql`
 3. Finally, run `supabase/seed.sql` in a New Query to create the baseline `node_a` and `node_b` storage slots.
 
 ### Verify Database Setup
@@ -249,8 +250,8 @@ Once your website URL is live (e.g., `https://kriti-abstracts.vercel.app`):
    - Add judges/team heads under **Admin → Users & Roles**.
    - Add participants either in **Admin → Import & Submissions** (Excel/CSV paste or **Connect Existing Supabase Delegate Table**) or in bulk via SQL Editor using [docs/sql-population-guide.md](./sql-population-guide.md).
 4. **3-Minute End-to-End Test:**
-   - Sign in as a registered delegate, upload a test `.docx` abstract with an Abstract Title & Department, and confirm the Zero-PII + Final Submission lock prompt works.
-   - Verify in your Storage Node A Google Drive that it automatically created `Prelims/<Your Event Name>/<Your Abstract Title>.docx`.
+   - Sign in as a registered delegate, upload a test submission (e.g., `.docx`, `.pptx`, `.pdf`, or image per event format settings) with an Abstract Title & Department, and confirm the Zero-PII + Final Submission lock prompt works.
+   - Verify in your Storage Node A Google Drive that it automatically created `Prelims/<Your Event Name>/<Your Abstract Title>.<ext>` (and `Prelims/<Your Event Name>/<Additional Upload Heading>/` if the event has Additional File Upload enabled).
    - Open Judge Screening to confirm the judge sees **no name/email/folder links**, and open Team Head Oversight to confirm the Team Head sees **only that event-round's Drive folder link** (never the root folder).
 
 ---
@@ -295,9 +296,9 @@ Viewed in **Supabase Dashboard → Edge Functions → Secrets**.
 
 ### What Are Database Migrations? (Clean Slate vs Future Updates)
 
-The `supabase/migrations/` folder contains **12 numbered SQL scripts (`0001` through `0012`)** that build your database tables, security policies (RLS), blinded judge queries, ranking logic, team fields, and storage tables.
+The `supabase/migrations/` folder contains **13 numbered SQL scripts (`0001` through `0013`)** that build your database tables, security policies (RLS), blinded judge queries, ranking logic, team fields, extended file validation, and storage tables.
 
-- **If you started from a clean slate (Steps 1–8 above):** You already ran **all** migrations (`0001`–`0012`) plus `supabase/seed.sql` in Step 2. You do not need to run them again.
+- **If you started from a clean slate (Steps 1–8 above):** You already ran **all** migrations (`0001`–`0013`) plus `supabase/seed.sql` in Step 2. You do not need to run them again.
 - **If you already have a live deployment and pull new code updates later:**
   1. Pull the latest repository (`git pull`).
   2. Apply **only the new migration files** you haven't run yet:
@@ -322,6 +323,7 @@ The `supabase/migrations/` folder contains **12 numbered SQL scripts (`0001` thr
 | `0010_external_delegate_sources.sql` | `external_delegate_sources` connector config table & Team Head Drive folder metadata |
 | `0011_restrict_team_head_drive_folders.sql` | Restricts `get_team_head_drive_folders` strictly to event-round folders (no root folder exposure) |
 | `0012_teams_and_extraction_version.sql` | Extraction v2 auto-upgrade tracking, team columns on registrations, and team info in Team Head / Ranking / Chronicles RPCs |
+| `0013_file_types_and_extra_upload.sql` | Extended upload format support & per-event Additional File Upload (`file_slot`, `slot_heading`, custom Heading Drive subfolder, and updated RPCs) |
 | `supabase/seed.sql` | Inserts standby placeholder rows for `node_a` and `node_b` storage nodes (`ON CONFLICT DO NOTHING`) |
 
 ### Common Troubleshooting

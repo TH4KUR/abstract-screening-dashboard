@@ -49,6 +49,12 @@ export interface EventRecord {
   finals_accepted_extensions: string[];
   finals_max_file_size_bytes: number;
   finals_deadline: string | null;
+  extra_upload_enabled?: boolean;
+  extra_upload_required?: boolean;
+  extra_upload_heading?: string | null;
+  extra_upload_description?: string | null;
+  extra_upload_accepted_extensions?: string[];
+  extra_upload_max_file_size_bytes?: number;
   status: EventStatus;
   allow_reevaluation: boolean;
   allow_cross_judge_scores: boolean;
@@ -168,6 +174,10 @@ export interface JudgeSubmissionItem {
   structured_content: StructuredContentBlock[] | null;
   extracted_media: Array<Record<string, unknown>> | null;
   structured_status: 'not_applicable' | 'pending' | 'processing' | 'ready' | 'failed';
+  extra_file_heading?: string | null;
+  extra_drive_file_id?: string | null;
+  extra_drive_preview_url?: string | null;
+  extra_original_filename?: string | null;
   my_evaluation_id: string | null;
   my_total_weighted_score: number | null;
   my_overall_comment: string | null;
@@ -199,6 +209,7 @@ export interface TeamHeadSubmissionItem extends Omit<
   submission_version: number;
   reopen_reason: string | null;
   drive_folder_id?: string | null;
+  extra_drive_folder_id?: string | null;
   evaluations: Array<{
     evaluation_id: string;
     judge_profile_id: string;

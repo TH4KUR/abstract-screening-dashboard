@@ -47,6 +47,7 @@ export function ScreeningWorkspace() {
   const [rubric, setRubric] = useState<RubricVersion | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [pendingOnly, setPendingOnly] = useState(false);
+  const [previewFileSlot, setPreviewFileSlot] = useState<'primary' | 'extra'>('primary');
   const [lastViewedSubmissionId, setLastViewedSubmissionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -158,6 +159,10 @@ export function ScreeningWorkspace() {
   const safeIndex = activeList.length > 0 ? Math.min(currentIndex, activeList.length - 1) : 0;
   const currentItem = activeList[safeIndex] ?? null;
   const showSidebar = viewMode === 'team_head' && (isTeamHead || isAdmin);
+
+  useEffect(() => {
+    setPreviewFileSlot('primary');
+  }, [currentItem?.submission_id]);
 
   useEffect(() => {
     if (viewMode === 'judge' && resumeStorageKey && currentItem) {
@@ -580,11 +585,64 @@ export function ScreeningWorkspace() {
                       <FolderOpen size={13} /> Open Event Folder <ExternalLink size={11} />
                     </a>
                   )}
+                  {currentItem.extra_drive_folder_id &&
+                    currentItem.extra_drive_folder_id !== currentItem.drive_folder_id && (
+                      <a
+                        href={buildDriveFolderUrl(currentItem.extra_drive_folder_id)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn-sm"
+                        style={{ padding: '4px 10px', fontSize: '12px' }}
+                      >
+                        <FolderOpen size={13} /> Open {currentItem.extra_file_heading || 'Additional'} Folder{' '}
+                        <ExternalLink size={11} />
+                      </a>
+                    )}
                 </div>
               )}
             </div>
 
-            {currentItem.preview_mode === 'structured_copy' &&
+            {Boolean(currentItem.extra_drive_file_id || currentItem.extra_drive_preview_url) && (
+              <div
+                style={{
+                  display: 'flex',
+                  gap: '8px',
+                  flexWrap: 'wrap',
+                  marginBottom: '10px',
+                }}
+                role="tablist"
+                aria-label="Submission Files"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={previewFileSlot === 'primary'}
+                  className={`btn btn-sm ${previewFileSlot === 'primary' ? 'btn-primary' : ''}`}
+                  onClick={() => setPreviewFileSlot('primary')}
+                >
+                  {currentItem.submission_type === 'video_link' ? 'Primary Video' : 'Primary Submission'}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={previewFileSlot === 'extra'}
+                  className={`btn btn-sm ${previewFileSlot === 'extra' ? 'btn-primary' : ''}`}
+                  onClick={() => setPreviewFileSlot('extra')}
+                >
+                  {currentItem.extra_file_heading || 'Additional File'}
+                </button>
+              </div>
+            )}
+
+            {previewFileSlot === 'extra' &&
+            Boolean(currentItem.extra_drive_file_id || currentItem.extra_drive_preview_url) ? (
+              <DriveEmbedViewer
+                previewUrl={currentItem.extra_drive_preview_url ?? null}
+                fileId={currentItem.extra_drive_file_id ?? null}
+                title={`${currentItem.title} — ${currentItem.extra_file_heading || 'Additional File'}`}
+                isVideo={false}
+              />
+            ) : currentItem.preview_mode === 'structured_copy' &&
             currentItem.submission_type === 'document' ? (
               <StructuredCopyReader
                 blocks={currentItem.structured_content}

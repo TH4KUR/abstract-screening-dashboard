@@ -8,6 +8,13 @@ import {
 } from '../../services/eventService';
 import { triggerChroniclesEventBackfill } from '../../services/evaluationService';
 import {
+  ALL_EXTENDED_FILE_EXTENSIONS,
+  DEFAULT_DOCUMENT_EXTENSIONS,
+  FILE_TYPE_OPTIONS,
+  isOptionChecked,
+  toggleFileTypeOption,
+} from '../../config/fileTypes';
+import {
   CriterionType,
   EventRecord,
   EventRoundMode,
@@ -18,6 +25,51 @@ import {
   SubmissionType,
 } from '../../types/domain';
 import { StatusBadge } from '../common/StatusBadge';
+
+function FileFormatCheckboxes({
+  label,
+  selectedExtensions,
+  onChange,
+}: {
+  label: string;
+  selectedExtensions: string[];
+  onChange: (next: string[]) => void;
+}) {
+  return (
+    <div style={{ marginTop: '12px' }}>
+      <label className="field-label">{label}</label>
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '8px 14px',
+          padding: '10px 12px',
+          border: '1px solid var(--border)',
+          borderRadius: '6px',
+          background: '#f8fafb',
+          fontSize: '12.5px',
+        }}
+      >
+        {FILE_TYPE_OPTIONS.map((opt) => {
+          const checked = isOptionChecked(selectedExtensions, opt);
+          return (
+            <label
+              key={opt.id}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={(e) => onChange(toggleFileTypeOption(selectedExtensions, opt, e.target.checked))}
+              />
+              <span>{opt.label}</span>
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 interface DraftCriterion {
   name: string;
@@ -66,10 +118,22 @@ export function EventManager() {
   const [requiresTitle, setRequiresTitle] = useState(true);
   const [requiresDepartment, setRequiresDepartment] = useState(true);
   const [maxMb, setMaxMb] = useState(5);
+  const [acceptedExtensions, setAcceptedExtensions] = useState<string[]>(DEFAULT_DOCUMENT_EXTENSIONS);
   const [deadline, setDeadline] = useState('');
   const [finalsSubmissionType, setFinalsSubmissionType] = useState<SubmissionType>('document');
+  const [finalsAcceptedExtensions, setFinalsAcceptedExtensions] = useState<string[]>(
+    DEFAULT_DOCUMENT_EXTENSIONS,
+  );
   const [finalsDeadline, setFinalsDeadline] = useState('');
   const [finalsOpen, setFinalsOpen] = useState(false);
+  const [extraUploadEnabled, setExtraUploadEnabled] = useState(false);
+  const [extraUploadRequired, setExtraUploadRequired] = useState(false);
+  const [extraUploadHeading, setExtraUploadHeading] = useState('');
+  const [extraUploadDescription, setExtraUploadDescription] = useState('');
+  const [extraUploadAcceptedExtensions, setExtraUploadAcceptedExtensions] = useState<string[]>(
+    ALL_EXTENDED_FILE_EXTENSIONS,
+  );
+  const [extraUploadMaxMb, setExtraUploadMaxMb] = useState(10);
   const [status, setStatus] = useState<EventStatus>('active');
   const [allowReeval, setAllowReeval] = useState(true);
   const [allowCrossJudge, setAllowCrossJudge] = useState(false);
@@ -126,10 +190,31 @@ export function EventManager() {
     setRequiresTitle(ev.requires_abstract_title);
     setRequiresDepartment(ev.requires_department !== false);
     setMaxMb(Math.round((ev.max_file_size_bytes / (1024 * 1024)) * 100) / 100);
+    setAcceptedExtensions(
+      ev.accepted_extensions?.length ? ev.accepted_extensions : DEFAULT_DOCUMENT_EXTENSIONS,
+    );
     setDeadline(ev.submission_deadline.slice(0, 16));
     setFinalsSubmissionType(ev.finals_submission_type);
+    setFinalsAcceptedExtensions(
+      ev.finals_accepted_extensions?.length
+        ? ev.finals_accepted_extensions
+        : DEFAULT_DOCUMENT_EXTENSIONS,
+    );
     setFinalsDeadline(ev.finals_deadline ? ev.finals_deadline.slice(0, 16) : '');
     setFinalsOpen(ev.finals_submission_open);
+    setExtraUploadEnabled(Boolean(ev.extra_upload_enabled));
+    setExtraUploadRequired(Boolean(ev.extra_upload_required));
+    setExtraUploadHeading(ev.extra_upload_heading ?? '');
+    setExtraUploadDescription(ev.extra_upload_description ?? '');
+    setExtraUploadAcceptedExtensions(
+      ev.extra_upload_accepted_extensions?.length
+        ? ev.extra_upload_accepted_extensions
+        : ALL_EXTENDED_FILE_EXTENSIONS,
+    );
+    setExtraUploadMaxMb(
+      Math.round(((ev.extra_upload_max_file_size_bytes ?? 10 * 1024 * 1024) / (1024 * 1024)) * 100) /
+        100,
+    );
     setStatus(ev.status);
     setAllowReeval(ev.allow_reevaluation);
     setAllowCrossJudge(ev.allow_cross_judge_scores);
@@ -147,10 +232,18 @@ export function EventManager() {
     setRequiresTitle(true);
     setRequiresDepartment(true);
     setMaxMb(5);
+    setAcceptedExtensions(DEFAULT_DOCUMENT_EXTENSIONS);
     setDeadline('');
     setFinalsSubmissionType('document');
+    setFinalsAcceptedExtensions(DEFAULT_DOCUMENT_EXTENSIONS);
     setFinalsDeadline('');
     setFinalsOpen(false);
+    setExtraUploadEnabled(false);
+    setExtraUploadRequired(false);
+    setExtraUploadHeading('');
+    setExtraUploadDescription('');
+    setExtraUploadAcceptedExtensions(ALL_EXTENDED_FILE_EXTENSIONS);
+    setExtraUploadMaxMb(10);
     setStatus('active');
     setAllowReeval(true);
     setAllowCrossJudge(false);
@@ -184,6 +277,27 @@ export function EventManager() {
     setSaving(true);
     setMsg(null);
     try {
+      if (submissionType === 'document' && acceptedExtensions.length === 0) {
+        throw new Error('Select at least one accepted file format for Prelims / Main submissions.');
+      }
+      if (
+        roundMode === 'prelims_and_finals' &&
+        finalsSubmissionType === 'document' &&
+        finalsAcceptedExtensions.length === 0
+      ) {
+        throw new Error('Select at least one accepted file format for Finals submissions.');
+      }
+      if (extraUploadEnabled) {
+        if (extraUploadHeading.trim().length < 2) {
+          throw new Error(
+            'Enter a Heading (at least 2 characters) for the Additional File Upload option—it also names the Drive subfolder.',
+          );
+        }
+        if (extraUploadAcceptedExtensions.length === 0) {
+          throw new Error('Select at least one accepted file format for the Additional File Upload.');
+        }
+      }
+
       const generatedSlug =
         slug.trim() ||
         name
@@ -203,11 +317,20 @@ export function EventManager() {
         expose_in_chronicles: exposeInChronicles,
         requires_abstract_title: requiresTitle,
         requires_department: requiresDepartment,
+        accepted_extensions: submissionType === 'document' ? acceptedExtensions : [],
         max_file_size_bytes: Math.round(maxMb * 1024 * 1024),
         submission_deadline: new Date(deadline).toISOString(),
         finals_submission_type: finalsSubmissionType,
+        finals_accepted_extensions:
+          finalsSubmissionType === 'document' ? finalsAcceptedExtensions : [],
         finals_deadline: finalsDeadline ? new Date(finalsDeadline).toISOString() : null,
         finals_submission_open: finalsOpen,
+        extra_upload_enabled: extraUploadEnabled,
+        extra_upload_required: extraUploadEnabled ? extraUploadRequired : false,
+        extra_upload_heading: extraUploadEnabled ? extraUploadHeading.trim() : null,
+        extra_upload_description: extraUploadEnabled ? extraUploadDescription.trim() || null : null,
+        extra_upload_accepted_extensions: extraUploadAcceptedExtensions,
+        extra_upload_max_file_size_bytes: Math.round(extraUploadMaxMb * 1024 * 1024),
         status,
         allow_reevaluation: allowReeval,
         allow_cross_judge_scores: allowCrossJudge,
@@ -410,7 +533,7 @@ export function EventManager() {
               value={submissionType}
               onChange={(e) => setSubmissionType(e.target.value as SubmissionType)}
             >
-              <option value="document">Document (.doc / .docx)</option>
+              <option value="document">File Upload (DOC/DOCX, PPT/PPTX, PDF, Image)</option>
               <option value="video_link">Google Drive Video Link (Debate)</option>
             </select>
           </div>
@@ -472,7 +595,7 @@ export function EventManager() {
                   value={finalsSubmissionType}
                   onChange={(e) => setFinalsSubmissionType(e.target.value as SubmissionType)}
                 >
-                  <option value="document">Document (.doc / .docx)</option>
+                  <option value="document">File Upload (DOC/DOCX, PPT/PPTX, PDF, Image)</option>
                   <option value="video_link">Google Drive Video Link</option>
                 </select>
               </div>
@@ -486,6 +609,124 @@ export function EventManager() {
                 />
               </div>
             </>
+          )}
+        </div>
+
+        {submissionType === 'document' && (
+          <FileFormatCheckboxes
+            label="Accepted File Formats (Prelims / Main Round) *"
+            selectedExtensions={acceptedExtensions}
+            onChange={setAcceptedExtensions}
+          />
+        )}
+
+        {roundMode === 'prelims_and_finals' && finalsSubmissionType === 'document' && (
+          <FileFormatCheckboxes
+            label="Accepted File Formats (Finals Round) *"
+            selectedExtensions={finalsAcceptedExtensions}
+            onChange={setFinalsAcceptedExtensions}
+          />
+        )}
+
+        <div
+          style={{
+            marginTop: '14px',
+            padding: '12px 14px',
+            borderRadius: '6px',
+            border: '1px solid var(--border)',
+            background: '#fafcfd',
+          }}
+        >
+          <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontWeight: 600, fontSize: '13.5px', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={extraUploadEnabled}
+              onChange={(e) => setExtraUploadEnabled(e.target.checked)}
+            />
+            Enable Additional File Upload Option
+          </label>
+          <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
+            Adds a second upload field on the delegate submission form and stores those files inside a subfolder named after its Heading within the event Drive folder.
+          </p>
+
+          {extraUploadEnabled && (
+            <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
+                  gap: '12px',
+                  alignItems: 'end',
+                }}
+              >
+                <div>
+                  <label className="field-label" htmlFor="extra-upload-heading">
+                    Additional Upload Heading (Also Drive Subfolder Name) *
+                  </label>
+                  <input
+                    id="extra-upload-heading"
+                    className="input"
+                    required
+                    maxLength={120}
+                    placeholder="e.g. Presentation Slides, Supporting Poster, Signed Consent"
+                    value={extraUploadHeading}
+                    onChange={(e) => setExtraUploadHeading(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="extra-upload-max-mb">
+                    Additional File Max Size (MB)
+                  </label>
+                  <input
+                    id="extra-upload-max-mb"
+                    type="number"
+                    min={1}
+                    max={50}
+                    step="0.5"
+                    className="input"
+                    value={extraUploadMaxMb}
+                    onChange={(e) => setExtraUploadMaxMb(Number(e.target.value))}
+                  />
+                </div>
+                <label
+                  style={{
+                    display: 'flex',
+                    gap: '6px',
+                    alignItems: 'center',
+                    fontSize: '13px',
+                    minHeight: '38px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={extraUploadRequired}
+                    onChange={(e) => setExtraUploadRequired(e.target.checked)}
+                  />
+                  Required for submission (unchecked = Optional)
+                </label>
+              </div>
+
+              <div>
+                <label className="field-label" htmlFor="extra-upload-description">
+                  Additional Upload Description / Instructions
+                </label>
+                <textarea
+                  id="extra-upload-description"
+                  className="textarea"
+                  rows={2}
+                  placeholder="Describe what file delegates should attach under this heading..."
+                  value={extraUploadDescription}
+                  onChange={(e) => setExtraUploadDescription(e.target.value)}
+                />
+              </div>
+
+              <FileFormatCheckboxes
+                label="Accepted File Formats (Additional Upload) *"
+                selectedExtensions={extraUploadAcceptedExtensions}
+                onChange={setExtraUploadAcceptedExtensions}
+              />
+            </div>
           )}
         </div>
 

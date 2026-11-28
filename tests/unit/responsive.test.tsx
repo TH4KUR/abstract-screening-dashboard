@@ -208,6 +208,7 @@ describe('Mobile & Responsive UI Behaviour', () => {
     expect(toolbar).not.toBeNull();
     expect(stage).not.toBeNull();
     expect(stage?.contains(toolbar as Node)).toBe(false);
+    expect(screen.queryByText(/Google Drive Video Preview/i)).toBeNull();
 
     const enterBtn = screen.getByRole('button', { name: /Enter Fullscreen/i });
     fireEvent.click(enterBtn);

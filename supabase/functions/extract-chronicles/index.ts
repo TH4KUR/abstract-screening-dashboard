@@ -51,6 +51,18 @@ async function extractSingleFileRecord(
     return { alreadyReady: true, structured_content: fileRow.structured_content };
   }
 
+  const lowerName = fileRow.original_filename.toLowerCase().trim();
+  if (!lowerName.endsWith('.doc') && !lowerName.endsWith('.docx')) {
+    await adminClient
+      .from('submission_files')
+      .update({
+        structured_status: 'not_applicable',
+        structured_error: null,
+      })
+      .eq('id', fileRow.id);
+    return { alreadyReady: true, structured_content: [] };
+  }
+
   const event = fileRow.submissions.events;
   const node = fileRow.storage_nodes;
   const provider = createProviderForNode(node);
@@ -195,6 +207,7 @@ Deno.serve(async (req) => {
         .from('submission_files')
         .select('*, submissions!inner(*, events!inner(*)), storage_nodes!inner(*)')
         .eq('submission_id', submissionId)
+        .eq('file_slot', 'primary')
         .eq('is_current', true)
         .maybeSingle();
 
@@ -214,6 +227,7 @@ Deno.serve(async (req) => {
     const { data: candidateRows, error: listErr } = await adminClient
       .from('submission_files')
       .select('*, submissions!inner(*, events!inner(*)), storage_nodes!inner(*)')
+      .eq('file_slot', 'primary')
       .eq('is_current', true)
       .eq('submissions.event_id', eventId)
       .neq('submissions.status', 'uploading')

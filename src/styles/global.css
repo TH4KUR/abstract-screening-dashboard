@@ -382,28 +382,19 @@ textarea {
 .preview-frame-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
-  flex-wrap: wrap;
-  padding: 8px 10px;
+  flex-wrap: nowrap;
+  padding: 6px 8px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
 
-.preview-frame-toolbar-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  min-width: 0;
-}
-
 .preview-frame-toolbar-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   flex-wrap: wrap;
   margin-left: auto;
@@ -418,9 +409,17 @@ textarea {
 
 .preview-frame-box.is-video:not(.fullscreen) .preview-frame-stage {
   flex: none;
-  aspect-ratio: 16 / 9;
-  min-height: 190px;
-  max-height: 60vh;
+  aspect-ratio: 16 / 10;
+  min-height: 300px;
+  max-height: 62dvh;
+}
+
+.preview-frame-box.fullscreen .preview-frame-stage {
+  flex: 1;
+  aspect-ratio: auto;
+  min-height: 0;
+  max-height: none;
+  height: auto;
 }
 
 .preview-frame-loading {
@@ -1250,8 +1249,26 @@ body.modal-scroll-locked {
     min-height: 260px;
   }
 
+  .preview-frame-toolbar {
+    padding: 5px 8px;
+  }
+
+  .preview-frame-toolbar-actions {
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: nowrap;
+  }
+
+  .preview-frame-toolbar-actions > .btn-sm {
+    min-width: 0;
+    white-space: nowrap;
+  }
+
   .preview-frame-box.is-video:not(.fullscreen) .preview-frame-stage {
-    min-height: 185px;
+    aspect-ratio: auto;
+    height: clamp(280px, 48dvh, 380px);
+    min-height: 280px;
+    max-height: none;
   }
 
   .score-btn {

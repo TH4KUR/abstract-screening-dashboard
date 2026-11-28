@@ -20,7 +20,16 @@ export function ParticipantDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [viewingSubmission, setViewingSubmission] = useState<ParticipantSubmissionView | null>(null);
+  const [viewingSlot, setViewingSlot] = useState<'primary' | 'extra'>('primary');
   const viewerModalRef = useRef<HTMLDivElement>(null);
+
+  const openSubmissionViewer = (
+    sub: ParticipantSubmissionView,
+    slot: 'primary' | 'extra' = 'primary',
+  ) => {
+    setViewingSubmission(sub);
+    setViewingSlot(slot);
+  };
 
   useBodyScrollLock(Boolean(viewingSubmission));
   useDialogA11y({
@@ -183,7 +192,7 @@ export function ParticipantDashboard() {
                       event={ev}
                       submission={prelimSub}
                       isShortlistPublished={prelimShortlistPublished}
-                      onOpenViewer={setViewingSubmission}
+                      onOpenViewer={openSubmissionViewer}
                     />
                   ) : (
                     <FinalSubmissionWizard
@@ -244,7 +253,7 @@ export function ParticipantDashboard() {
                           event={ev}
                           submission={finalsSub}
                           isShortlistPublished={false}
-                          onOpenViewer={setViewingSubmission}
+                          onOpenViewer={openSubmissionViewer}
                         />
                       ) : (
                         <FinalSubmissionWizard
@@ -309,20 +318,55 @@ export function ParticipantDashboard() {
                   <X size={16} aria-hidden="true" /> Close
                 </button>
               </div>
-              <DriveEmbedViewer
-                previewUrl={
-                  viewingSubmission.drive_url ??
-                  viewingSubmission.submission_files?.find((f) => f.is_current)?.drive_preview_url ??
-                  null
-                }
-                fileId={viewingSubmission.drive_file_id}
-                title={viewingSubmission.title}
-                isVideo={
+              {(() => {
+                const primaryFile = viewingSubmission.submission_files?.find(
+                  (f) => f.is_current && f.file_slot !== 'extra',
+                );
+                const extraFile = viewingSubmission.submission_files?.find(
+                  (f) => f.is_current && f.file_slot === 'extra',
+                );
+                const viewingEv = eventMap.get(viewingSubmission.event_id);
+                const primaryIsVideo =
                   (viewingSubmission.submission_round === 'finals'
-                    ? eventMap.get(viewingSubmission.event_id)?.finals_submission_type
-                    : eventMap.get(viewingSubmission.event_id)?.submission_type) === 'video_link'
-                }
-              />
+                    ? viewingEv?.finals_submission_type
+                    : viewingEv?.submission_type) === 'video_link';
+                const extraHeading =
+                  extraFile?.slot_heading || viewingEv?.extra_upload_heading?.trim() || 'Additional File';
+                const showingExtra = viewingSlot === 'extra' && Boolean(extraFile);
+
+                return (
+                  <>
+                    {extraFile && (
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${!showingExtra ? 'btn-primary' : ''}`}
+                          onClick={() => setViewingSlot('primary')}
+                        >
+                          Primary Submission
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${showingExtra ? 'btn-primary' : ''}`}
+                          onClick={() => setViewingSlot('extra')}
+                        >
+                          {extraHeading}
+                        </button>
+                      </div>
+                    )}
+                    <DriveEmbedViewer
+                      previewUrl={
+                        showingExtra
+                          ? extraFile?.drive_preview_url ?? null
+                          : viewingSubmission.drive_url ?? primaryFile?.drive_preview_url ?? null
+                      }
+                      fileId={showingExtra ? null : viewingSubmission.drive_file_id}
+                      title={showingExtra ? `${viewingSubmission.title} — ${extraHeading}` : viewingSubmission.title}
+                      isVideo={!showingExtra && primaryIsVideo}
+                    />
+                  </>
+                );
+              })()}
             </div>
           </div>,
           document.body,
