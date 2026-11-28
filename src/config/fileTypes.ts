@@ -1,3 +1,5 @@
+import { EventRecord, ExtraUploadSlotConfig } from '../types/domain';
+
 export interface FileTypeOption {
   id: string;
   label: string;
@@ -119,5 +121,52 @@ export function toggleFileTypeOption(
   return FILE_TYPE_OPTIONS.flatMap((opt) =>
     opt.extensions.filter((ext) => next.has(ext)),
   );
+}
+
+export function resolveEventExtraUploadSlots(
+  event?: Pick<
+    EventRecord,
+    | 'extra_upload_slots'
+    | 'extra_upload_enabled'
+    | 'extra_upload_required'
+    | 'extra_upload_heading'
+    | 'extra_upload_description'
+    | 'extra_upload_accepted_extensions'
+    | 'extra_upload_max_file_size_bytes'
+  > | null,
+): ExtraUploadSlotConfig[] {
+  if (!event) return [];
+  if (Array.isArray(event.extra_upload_slots) && event.extra_upload_slots.length > 0) {
+    return event.extra_upload_slots.map((slot, idx) => ({
+      id: slot.id?.trim() || `slot-${idx + 1}`,
+      heading: slot.heading?.trim() || `Additional File ${idx + 1}`,
+      description: slot.description?.trim() || null,
+      required: Boolean(slot.required),
+      judges_can_view: slot.judges_can_view !== false,
+      accepted_extensions:
+        Array.isArray(slot.accepted_extensions) && slot.accepted_extensions.length > 0
+          ? slot.accepted_extensions
+          : ALL_EXTENDED_FILE_EXTENSIONS,
+      max_file_size_bytes: Number(slot.max_file_size_bytes || 10 * 1024 * 1024),
+    }));
+  }
+
+  if (!event.extra_upload_enabled) return [];
+
+  return [
+    {
+      id: 'slot-1',
+      heading: event.extra_upload_heading?.trim() || 'Additional Files',
+      description: event.extra_upload_description?.trim() || null,
+      required: Boolean(event.extra_upload_required),
+      judges_can_view: true,
+      accepted_extensions:
+        Array.isArray(event.extra_upload_accepted_extensions) &&
+        event.extra_upload_accepted_extensions.length > 0
+          ? event.extra_upload_accepted_extensions
+          : ALL_EXTENDED_FILE_EXTENSIONS,
+      max_file_size_bytes: Number(event.extra_upload_max_file_size_bytes || 10 * 1024 * 1024),
+    },
+  ];
 }
 

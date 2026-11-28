@@ -30,6 +30,25 @@ export interface Profile {
   created_at: string;
 }
 
+export interface ExtraUploadSlotConfig {
+  id: string;
+  heading: string;
+  description: string | null;
+  required: boolean;
+  judges_can_view: boolean;
+  accepted_extensions: string[];
+  max_file_size_bytes: number;
+}
+
+export interface SubmissionExtraFileItem {
+  slot_key: string;
+  heading: string;
+  drive_file_id: string | null;
+  drive_preview_url: string | null;
+  original_filename: string;
+  drive_folder_id?: string | null;
+}
+
 export interface EventRecord {
   id: string;
   slug: string;
@@ -55,6 +74,7 @@ export interface EventRecord {
   extra_upload_description?: string | null;
   extra_upload_accepted_extensions?: string[];
   extra_upload_max_file_size_bytes?: number;
+  extra_upload_slots?: ExtraUploadSlotConfig[];
   status: EventStatus;
   allow_reevaluation: boolean;
   allow_cross_judge_scores: boolean;
@@ -178,6 +198,7 @@ export interface JudgeSubmissionItem {
   extra_drive_file_id?: string | null;
   extra_drive_preview_url?: string | null;
   extra_original_filename?: string | null;
+  extra_files?: SubmissionExtraFileItem[];
   my_evaluation_id: string | null;
   my_total_weighted_score: number | null;
   my_overall_comment: string | null;

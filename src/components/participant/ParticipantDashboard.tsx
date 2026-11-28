@@ -20,15 +20,15 @@ export function ParticipantDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [viewingSubmission, setViewingSubmission] = useState<ParticipantSubmissionView | null>(null);
-  const [viewingSlot, setViewingSlot] = useState<'primary' | 'extra'>('primary');
+  const [viewingSlot, setViewingSlot] = useState<string>('primary');
   const viewerModalRef = useRef<HTMLDivElement>(null);
 
   const openSubmissionViewer = (
     sub: ParticipantSubmissionView,
-    slot: 'primary' | 'extra' = 'primary',
+    slotKey = 'primary',
   ) => {
     setViewingSubmission(sub);
-    setViewingSlot(slot);
+    setViewingSlot(slotKey);
   };
 
   useBodyScrollLock(Boolean(viewingSubmission));
@@ -322,47 +322,59 @@ export function ParticipantDashboard() {
                 const primaryFile = viewingSubmission.submission_files?.find(
                   (f) => f.is_current && f.file_slot !== 'extra',
                 );
-                const extraFile = viewingSubmission.submission_files?.find(
-                  (f) => f.is_current && f.file_slot === 'extra',
-                );
+                const extraFiles =
+                  viewingSubmission.submission_files?.filter(
+                    (f) => f.is_current && f.file_slot === 'extra',
+                  ) ?? [];
                 const viewingEv = eventMap.get(viewingSubmission.event_id);
                 const primaryIsVideo =
                   (viewingSubmission.submission_round === 'finals'
                     ? viewingEv?.finals_submission_type
                     : viewingEv?.submission_type) === 'video_link';
-                const extraHeading =
-                  extraFile?.slot_heading || viewingEv?.extra_upload_heading?.trim() || 'Additional File';
-                const showingExtra = viewingSlot === 'extra' && Boolean(extraFile);
+                const activeExtra = extraFiles.find(
+                  (f) => (f.file_slot_key ?? f.id) === viewingSlot,
+                );
+                const activeExtraHeading = activeExtra?.slot_heading || 'Additional File';
 
                 return (
                   <>
-                    {extraFile && (
+                    {extraFiles.length > 0 && (
                       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
                         <button
                           type="button"
-                          className={`btn btn-sm ${!showingExtra ? 'btn-primary' : ''}`}
+                          className={`btn btn-sm ${!activeExtra ? 'btn-primary' : ''}`}
                           onClick={() => setViewingSlot('primary')}
                         >
                           Primary Submission
                         </button>
-                        <button
-                          type="button"
-                          className={`btn btn-sm ${showingExtra ? 'btn-primary' : ''}`}
-                          onClick={() => setViewingSlot('extra')}
-                        >
-                          {extraHeading}
-                        </button>
+                        {extraFiles.map((ef) => {
+                          const key = ef.file_slot_key ?? ef.id;
+                          return (
+                            <button
+                              key={ef.id}
+                              type="button"
+                              className={`btn btn-sm ${viewingSlot === key ? 'btn-primary' : ''}`}
+                              onClick={() => setViewingSlot(key)}
+                            >
+                              {ef.slot_heading || 'Additional File'}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                     <DriveEmbedViewer
                       previewUrl={
-                        showingExtra
-                          ? extraFile?.drive_preview_url ?? null
+                        activeExtra
+                          ? activeExtra.drive_preview_url ?? null
                           : viewingSubmission.drive_url ?? primaryFile?.drive_preview_url ?? null
                       }
-                      fileId={showingExtra ? null : viewingSubmission.drive_file_id}
-                      title={showingExtra ? `${viewingSubmission.title} — ${extraHeading}` : viewingSubmission.title}
-                      isVideo={!showingExtra && primaryIsVideo}
+                      fileId={activeExtra ? null : viewingSubmission.drive_file_id}
+                      title={
+                        activeExtra
+                          ? `${viewingSubmission.title} — ${activeExtraHeading}`
+                          : viewingSubmission.title
+                      }
+                      isVideo={!activeExtra && primaryIsVideo}
                     />
                   </>
                 );

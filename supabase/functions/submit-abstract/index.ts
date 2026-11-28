@@ -4,6 +4,10 @@ import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts'
 import { normalizeDepartment } from '../_shared/departments.ts';
 import { syncDriveFolderPermissions } from '../_shared/drive/DriveFolderPermissions.ts';
 import { extractDocxStructuredContent } from '../_shared/docxExtractor.ts';
+import {
+  extractAndValidateExtraUploads,
+  uploadValidatedExtraFiles,
+} from '../_shared/extraUploadSlots.ts';
 import { validateDocumentBytes } from '../_shared/fileMagic.ts';
 import { buildSubmissionFilename, sanitizeStorageSegment } from '../_shared/filename.ts';
 import {
@@ -22,7 +26,7 @@ Deno.serve(async (req) => {
   let reservedSubmissionId: string | null = null;
   let restoredReopenedId: string | null = null;
   let uploadedObjectId: string | null = null;
-  let uploadedExtraObjectId: string | null = null;
+  const uploadedExtraObjectIds: string[] = [];
   let usedNode: StorageNodeRecord | null = null;
   const uploadedSupportingIds: string[] = [];
 
@@ -39,7 +43,6 @@ Deno.serve(async (req) => {
     const rawDepartment = String(formData.get('department') ?? '').trim();
     const acknowledged = String(formData.get('acknowledged') ?? '') === 'true';
     const file = formData.get('file');
-    const extraFile = formData.get('extra_file');
 
     if (!eventId || !['prelims', 'finals'].includes(submissionRound)) {
       throw new HttpError('Invalid event or submission round', 400, 'INVALID_INPUT');
@@ -139,43 +142,11 @@ Deno.serve(async (req) => {
       maxBytes,
     );
 
-    const extraUploadEnabled = Boolean(event.extra_upload_enabled);
-    const extraUploadRequired = Boolean(event.extra_upload_required);
-    const extraHeading =
-      String(event.extra_upload_heading ?? '').trim() || 'Additional Files';
-
-    if (extraUploadEnabled && extraUploadRequired && !(extraFile instanceof File)) {
-      throw new HttpError(
-        `"${extraHeading}" file upload is required for this event.`,
-        400,
-        'EXTRA_FILE_REQUIRED',
-      );
-    }
-    if (!extraUploadEnabled && extraFile instanceof File) {
-      throw new HttpError(
-        'Additional file upload is not enabled for this event.',
-        400,
-        'EXTRA_UPLOAD_DISABLED',
-      );
-    }
-
-    let extraFileBytes: Uint8Array | null = null;
-    let validatedExtra: Awaited<ReturnType<typeof validateDocumentBytes>> | null = null;
-    if (extraUploadEnabled && extraFile instanceof File) {
-      const extraAcceptedExts: string[] = Array.isArray(event.extra_upload_accepted_extensions) &&
-        event.extra_upload_accepted_extensions.length > 0
-        ? event.extra_upload_accepted_extensions
-        : ['.doc', '.docx', '.ppt', '.pptx', '.pdf', '.jpg', '.jpeg', '.png', '.webp'];
-      const extraMaxBytes = Number(event.extra_upload_max_file_size_bytes || 10 * 1024 * 1024);
-      extraFileBytes = new Uint8Array(await extraFile.arrayBuffer());
-      validatedExtra = await validateDocumentBytes(
-        extraFileBytes,
-        extraFile.name,
-        extraFile.type,
-        extraAcceptedExts,
-        extraMaxBytes,
-      );
-    }
+    const validatedExtraItems = await extractAndValidateExtraUploads(formData, event);
+    const extraTotalIncomingBytes = validatedExtraItems.reduce(
+      (sum, item) => sum + item.bytes.length,
+      0,
+    );
 
     // Clean up stale abandoned 'uploading' locks older than 5 minutes
     const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
@@ -265,7 +236,7 @@ Deno.serve(async (req) => {
     // Route & upload to active storage node
     const { node, provider, thresholds } = await selectRoutableStorageNode(
       adminClient,
-      fileBytes.length + (extraFileBytes?.length ?? 0),
+      fileBytes.length + extraTotalIncomingBytes,
     );
     usedNode = node;
 
@@ -297,26 +268,18 @@ Deno.serve(async (req) => {
     });
     uploadedObjectId = uploaded.objectPathOrFileId;
 
-    let extraUploaded: Awaited<ReturnType<typeof provider.uploadBlindDocument>> | null = null;
-    if (extraFile instanceof File && extraFileBytes && validatedExtra) {
-      const extraFilename = buildSubmissionFilename({
-        title: abstractTitle,
-        version: nextVersion,
-        extension: validatedExtra.extension,
-        blindCode,
-        existingTitles,
-      });
-      extraUploaded = await provider.uploadBlindDocument({
-        eventSlug: event.slug,
-        eventFolderName,
-        submissionRound,
-        subfolderName: extraHeading,
-        blindFilename: extraFilename,
-        mimeType: validatedExtra.mimeType,
-        bytes: extraFileBytes,
-      });
-      uploadedExtraObjectId = extraUploaded.objectPathOrFileId;
-    }
+    const extraUploadedResults = await uploadValidatedExtraFiles({
+      provider,
+      eventSlug: event.slug,
+      eventFolderName,
+      submissionRound,
+      abstractTitle,
+      nextVersion,
+      blindCode,
+      existingTitles,
+      items: validatedExtraItems,
+      onUploadedObjectId: (objId) => uploadedExtraObjectIds.push(objId),
+    });
 
     // Kakatiya Chronicles: extract structured plain-text paragraphs + images (Word files only)
     let structuredContent: unknown = null;
@@ -428,6 +391,7 @@ Deno.serve(async (req) => {
       submission_id: reservedSubmissionId,
       storage_node_id: node.id,
       file_slot: 'primary',
+      file_slot_key: 'primary',
       slot_heading: null,
       submission_version: nextVersion,
       bucket_or_folder_id: uploaded.bucketOrFolderId,
@@ -449,28 +413,29 @@ Deno.serve(async (req) => {
       throw new Error(`Failed saving file metadata: ${fileRecErr.message}`);
     }
 
-    if (extraUploaded && extraFile instanceof File && validatedExtra) {
-      const { error: extraFileErr } = await adminClient.from('submission_files').insert({
+    if (extraUploadedResults.length > 0) {
+      const extraRows = extraUploadedResults.map(({ item, uploaded: exUp }) => ({
         submission_id: reservedSubmissionId,
         storage_node_id: node.id,
         file_slot: 'extra',
-        slot_heading: extraHeading,
+        file_slot_key: item.slot.id,
+        slot_heading: item.slot.heading,
         submission_version: nextVersion,
-        bucket_or_folder_id: extraUploaded.bucketOrFolderId,
-        object_path_or_file_id: extraUploaded.objectPathOrFileId,
-        drive_preview_url: extraUploaded.previewUrl,
-        original_filename: extraFile.name,
-        mime_type: validatedExtra.mimeType,
-        file_size_bytes: extraUploaded.sizeBytes,
-        sha256_checksum: validatedExtra.sha256,
+        bucket_or_folder_id: exUp.bucketOrFolderId,
+        object_path_or_file_id: exUp.objectPathOrFileId,
+        drive_preview_url: exUp.previewUrl,
+        original_filename: item.file.name,
+        mime_type: item.validated.mimeType,
+        file_size_bytes: exUp.sizeBytes,
+        sha256_checksum: item.validated.sha256,
         structured_content: null,
         extracted_media: null,
         structured_status: 'not_applicable',
         structured_error: null,
         extraction_version: 1,
         is_current: true,
-      });
-
+      }));
+      const { error: extraFileErr } = await adminClient.from('submission_files').insert(extraRows);
       if (extraFileErr) {
         throw new Error(`Failed saving additional file metadata: ${extraFileErr.message}`);
       }
@@ -499,7 +464,9 @@ Deno.serve(async (req) => {
       throw new Error(`Failed finalizing submission: ${finalErr?.message}`);
     }
 
-    const totalUploadedBytes = uploaded.sizeBytes + (extraUploaded?.sizeBytes ?? 0);
+    const totalUploadedBytes =
+      uploaded.sizeBytes +
+      extraUploadedResults.reduce((sum, res) => sum + res.uploaded.sizeBytes, 0);
     await recordUploadUsageAndThresholds(
       adminClient,
       node,
@@ -511,9 +478,10 @@ Deno.serve(async (req) => {
     if (node.provider_type === 'google_drive') {
       const folderIdsToSync = Array.from(
         new Set(
-          [uploaded.bucketOrFolderId, extraUploaded?.bucketOrFolderId].filter(
-            (id): id is string => Boolean(id),
-          ),
+          [
+            uploaded.bucketOrFolderId,
+            ...extraUploadedResults.map((res) => res.uploaded.bucketOrFolderId),
+          ].filter((id): id is string => Boolean(id)),
         ),
       );
       for (const fId of folderIdsToSync) {
@@ -540,8 +508,8 @@ Deno.serve(async (req) => {
         version: nextVersion,
         storage_node: node.node_key,
         file_size_bytes: totalUploadedBytes,
-        has_extra_file: Boolean(extraUploaded),
-        extra_file_heading: extraUploaded ? extraHeading : null,
+        extra_files_count: extraUploadedResults.length,
+        extra_file_headings: extraUploadedResults.map((r) => r.item.slot.heading),
       },
     });
 
@@ -563,12 +531,10 @@ Deno.serve(async (req) => {
         if (uploadedObjectId) {
           await provider.deleteObject(uploadedObjectId).catch(() => undefined);
         }
-        if (uploadedExtraObjectId) {
-          await provider.deleteObject(uploadedExtraObjectId).catch(() => undefined);
-        }
-        await Promise.all(
-          uploadedSupportingIds.map((supId) => provider.deleteObject(supId).catch(() => undefined)),
-        );
+        await Promise.all([
+          ...uploadedExtraObjectIds.map((exId) => provider.deleteObject(exId).catch(() => undefined)),
+          ...uploadedSupportingIds.map((supId) => provider.deleteObject(supId).catch(() => undefined)),
+        ]);
       }
       if (reservedSubmissionId && rollbackAdminClient) {
         if (restoredReopenedId) {

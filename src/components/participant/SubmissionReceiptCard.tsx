@@ -8,7 +8,7 @@ interface SubmissionReceiptCardProps {
   event: EventRecord;
   submission: ParticipantSubmissionView;
   isShortlistPublished?: boolean;
-  onOpenViewer: (submission: ParticipantSubmissionView, slot?: 'primary' | 'extra') => void;
+  onOpenViewer: (submission: ParticipantSubmissionView, slotKey?: string) => void;
 }
 
 export function SubmissionReceiptCard({
@@ -17,11 +17,8 @@ export function SubmissionReceiptCard({
   isShortlistPublished = false,
   onOpenViewer,
 }: SubmissionReceiptCardProps) {
-  const extraFile = submission.submission_files?.find(
-    (f) => f.file_slot === 'extra' && f.is_current,
-  );
-  const extraHeading =
-    extraFile?.slot_heading || event.extra_upload_heading?.trim() || 'Additional File';
+  const extraFiles =
+    submission.submission_files?.filter((f) => f.file_slot === 'extra' && f.is_current) ?? [];
   return (
     <div
       style={{
@@ -90,12 +87,17 @@ export function SubmissionReceiptCard({
           <Eye size={15} />
           View Submitted Abstract (Read-Only)
         </button>
-        {extraFile && (
-          <button type="button" className="btn" onClick={() => onOpenViewer(submission, 'extra')}>
+        {extraFiles.map((ef) => (
+          <button
+            key={ef.id}
+            type="button"
+            className="btn"
+            onClick={() => onOpenViewer(submission, ef.file_slot_key ?? ef.id)}
+          >
             <Eye size={15} />
-            View {extraHeading}
+            View {ef.slot_heading || 'Additional File'}
           </button>
-        )}
+        ))}
       </div>
     </div>
   );

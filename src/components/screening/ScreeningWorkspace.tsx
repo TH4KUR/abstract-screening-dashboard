@@ -47,7 +47,7 @@ export function ScreeningWorkspace() {
   const [rubric, setRubric] = useState<RubricVersion | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [pendingOnly, setPendingOnly] = useState(false);
-  const [previewFileSlot, setPreviewFileSlot] = useState<'primary' | 'extra'>('primary');
+  const [previewFileSlot, setPreviewFileSlot] = useState<string>('primary');
   const [lastViewedSubmissionId, setLastViewedSubmissionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -585,79 +585,127 @@ export function ScreeningWorkspace() {
                       <FolderOpen size={13} /> Open Event Folder <ExternalLink size={11} />
                     </a>
                   )}
-                  {currentItem.extra_drive_folder_id &&
-                    currentItem.extra_drive_folder_id !== currentItem.drive_folder_id && (
+                  {(() => {
+                    const folderLinks: Array<{ id: string; heading: string }> = [];
+                    const seenFolders = new Set<string>(
+                      currentItem.drive_folder_id ? [currentItem.drive_folder_id] : [],
+                    );
+                    for (const ef of currentItem.extra_files ?? []) {
+                      if (ef.drive_folder_id && !seenFolders.has(ef.drive_folder_id)) {
+                        seenFolders.add(ef.drive_folder_id);
+                        folderLinks.push({ id: ef.drive_folder_id, heading: ef.heading });
+                      }
+                    }
+                    if (
+                      folderLinks.length === 0 &&
+                      currentItem.extra_drive_folder_id &&
+                      !seenFolders.has(currentItem.extra_drive_folder_id)
+                    ) {
+                      folderLinks.push({
+                        id: currentItem.extra_drive_folder_id,
+                        heading: currentItem.extra_file_heading || 'Additional',
+                      });
+                    }
+                    return folderLinks.map((fl) => (
                       <a
-                        href={buildDriveFolderUrl(currentItem.extra_drive_folder_id)}
+                        key={fl.id}
+                        href={buildDriveFolderUrl(fl.id)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="btn btn-sm"
                         style={{ padding: '4px 10px', fontSize: '12px' }}
                       >
-                        <FolderOpen size={13} /> Open {currentItem.extra_file_heading || 'Additional'} Folder{' '}
-                        <ExternalLink size={11} />
+                        <FolderOpen size={13} /> Open {fl.heading} Folder <ExternalLink size={11} />
                       </a>
-                    )}
+                    ));
+                  })()}
                 </div>
               )}
             </div>
 
-            {Boolean(currentItem.extra_drive_file_id || currentItem.extra_drive_preview_url) && (
-              <div
-                style={{
-                  display: 'flex',
-                  gap: '8px',
-                  flexWrap: 'wrap',
-                  marginBottom: '10px',
-                }}
-                role="tablist"
-                aria-label="Submission Files"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={previewFileSlot === 'primary'}
-                  className={`btn btn-sm ${previewFileSlot === 'primary' ? 'btn-primary' : ''}`}
-                  onClick={() => setPreviewFileSlot('primary')}
-                >
-                  {currentItem.submission_type === 'video_link' ? 'Primary Video' : 'Primary Submission'}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={previewFileSlot === 'extra'}
-                  className={`btn btn-sm ${previewFileSlot === 'extra' ? 'btn-primary' : ''}`}
-                  onClick={() => setPreviewFileSlot('extra')}
-                >
-                  {currentItem.extra_file_heading || 'Additional File'}
-                </button>
-              </div>
-            )}
+            {(() => {
+              const extraFilesList =
+                currentItem.extra_files && currentItem.extra_files.length > 0
+                  ? currentItem.extra_files
+                  : currentItem.extra_drive_file_id || currentItem.extra_drive_preview_url
+                    ? [
+                        {
+                          slot_key: 'slot-1',
+                          heading: currentItem.extra_file_heading || 'Additional File',
+                          drive_file_id: currentItem.extra_drive_file_id ?? null,
+                          drive_preview_url: currentItem.extra_drive_preview_url ?? null,
+                          original_filename: currentItem.extra_original_filename ?? 'additional-file',
+                        },
+                      ]
+                    : [];
+              const activeExtra =
+                extraFilesList.find((ef) => ef.slot_key === previewFileSlot) ?? null;
 
-            {previewFileSlot === 'extra' &&
-            Boolean(currentItem.extra_drive_file_id || currentItem.extra_drive_preview_url) ? (
-              <DriveEmbedViewer
-                previewUrl={currentItem.extra_drive_preview_url ?? null}
-                fileId={currentItem.extra_drive_file_id ?? null}
-                title={`${currentItem.title} — ${currentItem.extra_file_heading || 'Additional File'}`}
-                isVideo={false}
-              />
-            ) : currentItem.preview_mode === 'structured_copy' &&
-            currentItem.submission_type === 'document' ? (
-              <StructuredCopyReader
-                blocks={currentItem.structured_content}
-                status={currentItem.structured_status}
-                driveFileId={currentItem.drive_file_id}
-                previewUrl={currentItem.drive_preview_url}
-              />
-            ) : (
-              <DriveEmbedViewer
-                previewUrl={currentItem.drive_preview_url ?? currentItem.drive_url}
-                fileId={currentItem.drive_file_id}
-                title={currentItem.title}
-                isVideo={currentItem.submission_type === 'video_link'}
-              />
-            )}
+              return (
+                <>
+                  {extraFilesList.length > 0 && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        gap: '8px',
+                        flexWrap: 'wrap',
+                        marginBottom: '10px',
+                      }}
+                      role="tablist"
+                      aria-label="Submission Files"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={!activeExtra}
+                        className={`btn btn-sm ${!activeExtra ? 'btn-primary' : ''}`}
+                        onClick={() => setPreviewFileSlot('primary')}
+                      >
+                        {currentItem.submission_type === 'video_link'
+                          ? 'Primary Video'
+                          : 'Primary Submission'}
+                      </button>
+                      {extraFilesList.map((ef) => (
+                        <button
+                          key={ef.slot_key}
+                          type="button"
+                          role="tab"
+                          aria-selected={previewFileSlot === ef.slot_key}
+                          className={`btn btn-sm ${previewFileSlot === ef.slot_key ? 'btn-primary' : ''}`}
+                          onClick={() => setPreviewFileSlot(ef.slot_key)}
+                        >
+                          {ef.heading}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {activeExtra ? (
+                    <DriveEmbedViewer
+                      previewUrl={activeExtra.drive_preview_url ?? null}
+                      fileId={activeExtra.drive_file_id ?? null}
+                      title={`${currentItem.title} — ${activeExtra.heading}`}
+                      isVideo={false}
+                    />
+                  ) : currentItem.preview_mode === 'structured_copy' &&
+                    currentItem.submission_type === 'document' ? (
+                    <StructuredCopyReader
+                      blocks={currentItem.structured_content}
+                      status={currentItem.structured_status}
+                      driveFileId={currentItem.drive_file_id}
+                      previewUrl={currentItem.drive_preview_url}
+                    />
+                  ) : (
+                    <DriveEmbedViewer
+                      previewUrl={currentItem.drive_preview_url ?? currentItem.drive_url}
+                      fileId={currentItem.drive_file_id}
+                      title={currentItem.title}
+                      isVideo={currentItem.submission_type === 'video_link'}
+                    />
+                  )}
+                </>
+              );
+            })()}
 
             <div style={{ display: 'flex', gap: '10px', marginTop: '14px' }}>
               <button

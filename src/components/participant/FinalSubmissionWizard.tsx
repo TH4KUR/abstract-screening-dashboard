@@ -4,7 +4,7 @@ import {
   FINAL_SUBMISSION_ACK_TEXT,
   FINAL_SUBMISSION_WARNING,
 } from '../../config/constants';
-import { ALL_EXTENDED_FILE_EXTENSIONS, buildAcceptAttribute } from '../../config/fileTypes';
+import { buildAcceptAttribute, resolveEventExtraUploadSlots } from '../../config/fileTypes';
 import {
   CANONICAL_DEPARTMENTS,
   DEPARTMENT_CATEGORIES,
@@ -45,21 +45,14 @@ export function FinalSubmissionWizard({
     () => normalizeDepartment(defaultDepartment) ?? '',
   );
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [extraFile, setExtraFile] = useState<File | null>(null);
+  const [extraFilesMap, setExtraFilesMap] = useState<Record<string, File | null>>({});
   const [driveUrl, setDriveUrl] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const extraEnabled = Boolean(event.extra_upload_enabled);
-  const extraRequired = Boolean(event.extra_upload_required);
-  const extraHeading = event.extra_upload_heading?.trim() || 'Additional File';
-  const extraAcceptedExts =
-    event.extra_upload_accepted_extensions && event.extra_upload_accepted_extensions.length > 0
-      ? event.extra_upload_accepted_extensions
-      : ALL_EXTENDED_FILE_EXTENSIONS;
-  const extraMaxBytes = event.extra_upload_max_file_size_bytes || 10 * 1024 * 1024;
+  const extraSlots = resolveEventExtraUploadSlots(event);
 
   const deadlinePassed = deadline ? Date.now() > new Date(deadline).getTime() : false;
 
@@ -75,12 +68,17 @@ export function FinalSubmissionWizard({
     }
   };
 
-  const handleExtraFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleExtraFileChange = (
+    slotId: string,
+    slotExts: string[],
+    slotMaxBytes: number,
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
     const file = e.target.files?.[0] ?? null;
-    setExtraFile(file);
+    setExtraFilesMap((prev) => ({ ...prev, [slotId]: file }));
     setValidationError(null);
     if (file) {
-      const check = validateDocumentFileClient(file, extraAcceptedExts, extraMaxBytes);
+      const check = validateDocumentFileClient(file, slotExts, slotMaxBytes);
       if (!check.valid) {
         setValidationError(check.error ?? 'Invalid additional file');
       }
@@ -94,11 +92,12 @@ export function FinalSubmissionWizard({
     selectedFile !== null &&
     validateDocumentFileClient(selectedFile, acceptedExts, maxBytes).valid;
   const isVideoValid = subType === 'video_link' && parseDriveFileIdClient(driveUrl) !== null;
-  const isExtraValid = !extraEnabled
-    ? true
-    : extraFile !== null
-      ? validateDocumentFileClient(extraFile, extraAcceptedExts, extraMaxBytes).valid
-      : !extraRequired;
+  const isExtraValid = extraSlots.every((slot) => {
+    const attached = extraFilesMap[slot.id] ?? null;
+    if (!attached) return !slot.required;
+    return validateDocumentFileClient(attached, slot.accepted_extensions, slot.max_file_size_bytes)
+      .valid;
+  });
 
   const canInitiateSubmit =
     online &&
@@ -115,6 +114,13 @@ export function FinalSubmissionWizard({
     setSubmitting(true);
     setValidationError(null);
     const canonicalDepartment = normalizeDepartment(department);
+    const extraFilesPayload = extraSlots
+      .map((slot) => {
+        const file = extraFilesMap[slot.id];
+        return file ? { slotKey: slot.id, file } : null;
+      })
+      .filter((entry): entry is { slotKey: string; file: File } => entry !== null);
+
     try {
       if (subType === 'document') {
         if (!selectedFile) return;
@@ -124,7 +130,7 @@ export function FinalSubmissionWizard({
           abstractTitle,
           department: canonicalDepartment,
           file: selectedFile,
-          extraFile: extraEnabled ? extraFile : null,
+          extraFiles: extraFilesPayload,
           acknowledged,
         });
       } else {
@@ -134,7 +140,7 @@ export function FinalSubmissionWizard({
           abstractTitle,
           department: canonicalDepartment,
           driveUrl,
-          extraFile: extraEnabled ? extraFile : null,
+          extraFiles: extraFilesPayload,
           acknowledged,
         });
       }
@@ -305,55 +311,70 @@ export function FinalSubmissionWizard({
           </div>
         )}
 
-        {extraEnabled && (
-          <div
-            style={{
-              padding: '12px 14px',
-              borderRadius: '6px',
-              border: '1px solid var(--border)',
-              background: '#fafcfd',
-            }}
-          >
-            <label className="field-label" htmlFor={`extra-file-${event.id}-${submissionRound}`}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                <Paperclip size={15} />
-                <span>{extraHeading}</span>
-                <span>{extraRequired ? '*' : '(Optional)'}</span>
-              </span>
-            </label>
-            {event.extra_upload_description && (
-              <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', marginBottom: '8px' }}>
-                {event.extra_upload_description}
-              </p>
-            )}
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-              <input
-                id={`extra-file-${event.id}-${submissionRound}`}
-                className="input"
-                type="file"
-                style={{ flex: '1 1 220px' }}
-                accept={buildAcceptAttribute(extraAcceptedExts)}
-                onChange={handleExtraFileChange}
-                disabled={deadlinePassed || submitting}
-              />
-              {extraFile && !extraRequired && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    setExtraFile(null);
-                    setValidationError(null);
-                  }}
-                >
-                  Clear
-                </button>
+        {extraSlots.map((slot) => {
+          const attached = extraFilesMap[slot.id] ?? null;
+          return (
+            <div
+              key={slot.id}
+              style={{
+                padding: '12px 14px',
+                borderRadius: '6px',
+                border: '1px solid var(--border)',
+                background: '#fafcfd',
+              }}
+            >
+              <label
+                className="field-label"
+                htmlFor={`extra-file-${event.id}-${submissionRound}-${slot.id}`}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <Paperclip size={15} />
+                  <span>{slot.heading}</span>
+                  <span>{slot.required ? '*' : '(Optional)'}</span>
+                </span>
+              </label>
+              {slot.description && (
+                <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', marginBottom: '8px' }}>
+                  {slot.description}
+                </p>
               )}
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <input
+                  id={`extra-file-${event.id}-${submissionRound}-${slot.id}`}
+                  className="input"
+                  type="file"
+                  style={{ flex: '1 1 220px' }}
+                  accept={buildAcceptAttribute(slot.accepted_extensions)}
+                  onChange={(e) =>
+                    handleExtraFileChange(
+                      slot.id,
+                      slot.accepted_extensions,
+                      slot.max_file_size_bytes,
+                      e,
+                    )
+                  }
+                  disabled={deadlinePassed || submitting}
+                />
+                {attached && !slot.required && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setExtraFilesMap((prev) => ({ ...prev, [slot.id]: null }));
+                      setValidationError(null);
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                Accepted formats: {slot.accepted_extensions.join(', ')} • Max size:{' '}
+                {formatBytes(slot.max_file_size_bytes)}
+              </div>
             </div>
-            <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
-              Accepted formats: {extraAcceptedExts.join(', ')} • Max size: {formatBytes(extraMaxBytes)}
-            </div>
-          </div>
-        )}
+          );
+        })}
 
         <label
           style={{

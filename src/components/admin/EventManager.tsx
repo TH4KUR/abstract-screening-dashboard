@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
 import { useEventContext } from '../../hooks/useEventContext';
 import {
   fetchActiveRubric,
@@ -12,6 +12,7 @@ import {
   DEFAULT_DOCUMENT_EXTENSIONS,
   FILE_TYPE_OPTIONS,
   isOptionChecked,
+  resolveEventExtraUploadSlots,
   toggleFileTypeOption,
 } from '../../config/fileTypes';
 import {
@@ -19,6 +20,7 @@ import {
   EventRecord,
   EventRoundMode,
   EventStatus,
+  ExtraUploadSlotConfig,
   JudgingCriterion,
   PreviewMode,
   SubmissionRound,
@@ -126,14 +128,7 @@ export function EventManager() {
   );
   const [finalsDeadline, setFinalsDeadline] = useState('');
   const [finalsOpen, setFinalsOpen] = useState(false);
-  const [extraUploadEnabled, setExtraUploadEnabled] = useState(false);
-  const [extraUploadRequired, setExtraUploadRequired] = useState(false);
-  const [extraUploadHeading, setExtraUploadHeading] = useState('');
-  const [extraUploadDescription, setExtraUploadDescription] = useState('');
-  const [extraUploadAcceptedExtensions, setExtraUploadAcceptedExtensions] = useState<string[]>(
-    ALL_EXTENDED_FILE_EXTENSIONS,
-  );
-  const [extraUploadMaxMb, setExtraUploadMaxMb] = useState(10);
+  const [extraSlots, setExtraSlots] = useState<ExtraUploadSlotConfig[]>([]);
   const [status, setStatus] = useState<EventStatus>('active');
   const [allowReeval, setAllowReeval] = useState(true);
   const [allowCrossJudge, setAllowCrossJudge] = useState(false);
@@ -202,19 +197,7 @@ export function EventManager() {
     );
     setFinalsDeadline(ev.finals_deadline ? ev.finals_deadline.slice(0, 16) : '');
     setFinalsOpen(ev.finals_submission_open);
-    setExtraUploadEnabled(Boolean(ev.extra_upload_enabled));
-    setExtraUploadRequired(Boolean(ev.extra_upload_required));
-    setExtraUploadHeading(ev.extra_upload_heading ?? '');
-    setExtraUploadDescription(ev.extra_upload_description ?? '');
-    setExtraUploadAcceptedExtensions(
-      ev.extra_upload_accepted_extensions?.length
-        ? ev.extra_upload_accepted_extensions
-        : ALL_EXTENDED_FILE_EXTENSIONS,
-    );
-    setExtraUploadMaxMb(
-      Math.round(((ev.extra_upload_max_file_size_bytes ?? 10 * 1024 * 1024) / (1024 * 1024)) * 100) /
-        100,
-    );
+    setExtraSlots(resolveEventExtraUploadSlots(ev));
     setStatus(ev.status);
     setAllowReeval(ev.allow_reevaluation);
     setAllowCrossJudge(ev.allow_cross_judge_scores);
@@ -238,12 +221,7 @@ export function EventManager() {
     setFinalsAcceptedExtensions(DEFAULT_DOCUMENT_EXTENSIONS);
     setFinalsDeadline('');
     setFinalsOpen(false);
-    setExtraUploadEnabled(false);
-    setExtraUploadRequired(false);
-    setExtraUploadHeading('');
-    setExtraUploadDescription('');
-    setExtraUploadAcceptedExtensions(ALL_EXTENDED_FILE_EXTENSIONS);
-    setExtraUploadMaxMb(10);
+    setExtraSlots([]);
     setStatus('active');
     setAllowReeval(true);
     setAllowCrossJudge(false);
@@ -272,6 +250,34 @@ export function EventManager() {
     }
   };
 
+  const addExtraUploadSlot = () => {
+    setExtraSlots((prev) => [
+      ...prev,
+      {
+        id: `slot-${Date.now()}-${prev.length + 1}`,
+        heading: '',
+        description: null,
+        required: false,
+        judges_can_view: true,
+        accepted_extensions: ALL_EXTENDED_FILE_EXTENSIONS,
+        max_file_size_bytes: 10 * 1024 * 1024,
+      },
+    ]);
+  };
+
+  const updateExtraUploadSlot = (
+    idx: number,
+    patch: Partial<ExtraUploadSlotConfig>,
+  ) => {
+    setExtraSlots((prev) =>
+      prev.map((slot, i) => (i === idx ? { ...slot, ...patch } : slot)),
+    );
+  };
+
+  const removeExtraUploadSlot = (idx: number) => {
+    setExtraSlots((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const handleSaveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -287,16 +293,34 @@ export function EventManager() {
       ) {
         throw new Error('Select at least one accepted file format for Finals submissions.');
       }
-      if (extraUploadEnabled) {
-        if (extraUploadHeading.trim().length < 2) {
+
+      const seenSlotHeadings = new Set<string>();
+      const normalizedExtraSlots: ExtraUploadSlotConfig[] = extraSlots.map((slot, idx) => {
+        const heading = slot.heading.trim();
+        if (heading.length < 2) {
           throw new Error(
-            'Enter a Heading (at least 2 characters) for the Additional File Upload option—it also names the Drive subfolder.',
+            `Additional Upload #${idx + 1} requires a Heading (at least 2 characters)—it also names the Drive subfolder.`,
           );
         }
-        if (extraUploadAcceptedExtensions.length === 0) {
-          throw new Error('Select at least one accepted file format for the Additional File Upload.');
+        const normalizedKey = heading.toLowerCase();
+        if (seenSlotHeadings.has(normalizedKey)) {
+          throw new Error(
+            `Duplicate Additional Upload Heading "${heading}". Give each upload option a distinct heading so Drive subfolders do not collide.`,
+          );
         }
-      }
+        seenSlotHeadings.add(normalizedKey);
+        if (!slot.accepted_extensions || slot.accepted_extensions.length === 0) {
+          throw new Error(`Select at least one accepted file format for "${heading}".`);
+        }
+        return {
+          ...slot,
+          id: slot.id?.trim() || `slot-${idx + 1}`,
+          heading,
+          description: slot.description?.trim() || null,
+          max_file_size_bytes: Math.max(1024 * 1024, Math.round(slot.max_file_size_bytes || 10 * 1024 * 1024)),
+        };
+      });
+      const firstSlot = normalizedExtraSlots[0] ?? null;
 
       const generatedSlug =
         slug.trim() ||
@@ -325,12 +349,15 @@ export function EventManager() {
           finalsSubmissionType === 'document' ? finalsAcceptedExtensions : [],
         finals_deadline: finalsDeadline ? new Date(finalsDeadline).toISOString() : null,
         finals_submission_open: finalsOpen,
-        extra_upload_enabled: extraUploadEnabled,
-        extra_upload_required: extraUploadEnabled ? extraUploadRequired : false,
-        extra_upload_heading: extraUploadEnabled ? extraUploadHeading.trim() : null,
-        extra_upload_description: extraUploadEnabled ? extraUploadDescription.trim() || null : null,
-        extra_upload_accepted_extensions: extraUploadAcceptedExtensions,
-        extra_upload_max_file_size_bytes: Math.round(extraUploadMaxMb * 1024 * 1024),
+        extra_upload_slots: normalizedExtraSlots,
+        extra_upload_enabled: normalizedExtraSlots.length > 0,
+        extra_upload_required: firstSlot?.required ?? false,
+        extra_upload_heading: firstSlot?.heading ?? null,
+        extra_upload_description: firstSlot?.description ?? null,
+        extra_upload_accepted_extensions:
+          firstSlot?.accepted_extensions ?? ALL_EXTENDED_FILE_EXTENSIONS,
+        extra_upload_max_file_size_bytes:
+          firstSlot?.max_file_size_bytes ?? 10 * 1024 * 1024,
         status,
         allow_reevaluation: allowReeval,
         allow_cross_judge_scores: allowCrossJudge,
@@ -637,95 +664,176 @@ export function EventManager() {
             background: '#fafcfd',
           }}
         >
-          <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontWeight: 600, fontSize: '13.5px', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={extraUploadEnabled}
-              onChange={(e) => setExtraUploadEnabled(e.target.checked)}
-            />
-            Enable Additional File Upload Option
-          </label>
-          <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
-            Adds a second upload field on the delegate submission form and stores those files inside a subfolder named after its Heading within the event Drive folder.
-          </p>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '8px',
+            }}
+          >
+            <div>
+              <strong style={{ fontSize: '13.5px' }}>
+                Additional File Uploads ({extraSlots.length})
+              </strong>
+              <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                Add extra upload fields on the delegate submission form. Each entry uploads into its own Heading-named subfolder inside the event Drive folder and can be toggled visible or hidden for Judges.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={addExtraUploadSlot}
+            >
+              <Plus size={14} aria-hidden="true" />
+              {extraSlots.length === 0 ? 'Add Additional File Upload' : 'Add Another File Upload'}
+            </button>
+          </div>
 
-          {extraUploadEnabled && (
-            <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
-                  gap: '12px',
-                  alignItems: 'end',
-                }}
-              >
-                <div>
-                  <label className="field-label" htmlFor="extra-upload-heading">
-                    Additional Upload Heading (Also Drive Subfolder Name) *
-                  </label>
-                  <input
-                    id="extra-upload-heading"
-                    className="input"
-                    required
-                    maxLength={120}
-                    placeholder="e.g. Presentation Slides, Supporting Poster, Signed Consent"
-                    value={extraUploadHeading}
-                    onChange={(e) => setExtraUploadHeading(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="field-label" htmlFor="extra-upload-max-mb">
-                    Additional File Max Size (MB)
-                  </label>
-                  <input
-                    id="extra-upload-max-mb"
-                    type="number"
-                    min={1}
-                    max={50}
-                    step="0.5"
-                    className="input"
-                    value={extraUploadMaxMb}
-                    onChange={(e) => setExtraUploadMaxMb(Number(e.target.value))}
-                  />
-                </div>
-                <label
-                  style={{
-                    display: 'flex',
-                    gap: '6px',
-                    alignItems: 'center',
-                    fontSize: '13px',
-                    minHeight: '38px',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={extraUploadRequired}
-                    onChange={(e) => setExtraUploadRequired(e.target.checked)}
-                  />
-                  Required for submission (unchecked = Optional)
-                </label>
-              </div>
+          {extraSlots.length > 0 && (
+            <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {extraSlots.map((slot, idx) => {
+                const slotMaxMb = Math.round(((slot.max_file_size_bytes || 10 * 1024 * 1024) / (1024 * 1024)) * 100) / 100;
+                return (
+                  <div
+                    key={slot.id}
+                    style={{
+                      padding: '12px',
+                      borderRadius: '6px',
+                      border: '1px solid var(--border)',
+                      background: '#ffffff',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '10px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '8px',
+                      }}
+                    >
+                      <strong style={{ fontSize: '13px', color: 'var(--text)' }}>
+                        Additional File #{idx + 1}
+                      </strong>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${slot.judges_can_view ? 'btn-primary' : ''}`}
+                          aria-pressed={slot.judges_can_view}
+                          onClick={() =>
+                            updateExtraUploadSlot(idx, { judges_can_view: !slot.judges_can_view })
+                          }
+                        >
+                          {slot.judges_can_view ? (
+                            <>
+                              <Eye size={13} aria-hidden="true" /> Judges Can View: On
+                            </>
+                          ) : (
+                            <>
+                              <EyeOff size={13} aria-hidden="true" /> Judges Can View: Off
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          aria-label={`Remove Additional File #${idx + 1}`}
+                          onClick={() => removeExtraUploadSlot(idx)}
+                        >
+                          <Trash2 size={13} aria-hidden="true" /> Remove
+                        </button>
+                      </div>
+                    </div>
 
-              <div>
-                <label className="field-label" htmlFor="extra-upload-description">
-                  Additional Upload Description / Instructions
-                </label>
-                <textarea
-                  id="extra-upload-description"
-                  className="textarea"
-                  rows={2}
-                  placeholder="Describe what file delegates should attach under this heading..."
-                  value={extraUploadDescription}
-                  onChange={(e) => setExtraUploadDescription(e.target.value)}
-                />
-              </div>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
+                        gap: '12px',
+                        alignItems: 'end',
+                      }}
+                    >
+                      <div>
+                        <label className="field-label" htmlFor={`extra-upload-heading-${slot.id}`}>
+                          Heading #{idx + 1} (Also Drive Subfolder Name) *
+                        </label>
+                        <input
+                          id={`extra-upload-heading-${slot.id}`}
+                          className="input"
+                          required
+                          maxLength={120}
+                          placeholder="e.g. Presentation Slides, Supporting Poster, Signed Consent"
+                          value={slot.heading}
+                          onChange={(e) => updateExtraUploadSlot(idx, { heading: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label className="field-label" htmlFor={`extra-upload-max-mb-${slot.id}`}>
+                          Max File Size (MB)
+                        </label>
+                        <input
+                          id={`extra-upload-max-mb-${slot.id}`}
+                          type="number"
+                          min={1}
+                          max={50}
+                          step="0.5"
+                          className="input"
+                          value={slotMaxMb}
+                          onChange={(e) =>
+                            updateExtraUploadSlot(idx, {
+                              max_file_size_bytes: Math.round(Number(e.target.value) * 1024 * 1024),
+                            })
+                          }
+                        />
+                      </div>
+                      <label
+                        style={{
+                          display: 'flex',
+                          gap: '6px',
+                          alignItems: 'center',
+                          fontSize: '13px',
+                          minHeight: '38px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={slot.required}
+                          onChange={(e) => updateExtraUploadSlot(idx, { required: e.target.checked })}
+                        />
+                        Required for submission (unchecked = Optional)
+                      </label>
+                    </div>
 
-              <FileFormatCheckboxes
-                label="Accepted File Formats (Additional Upload) *"
-                selectedExtensions={extraUploadAcceptedExtensions}
-                onChange={setExtraUploadAcceptedExtensions}
-              />
+                    <div>
+                      <label className="field-label" htmlFor={`extra-upload-description-${slot.id}`}>
+                        Description / Instructions (#{idx + 1})
+                      </label>
+                      <textarea
+                        id={`extra-upload-description-${slot.id}`}
+                        className="textarea"
+                        rows={2}
+                        placeholder="Describe what file delegates should attach under this heading..."
+                        value={slot.description ?? ''}
+                        onChange={(e) =>
+                          updateExtraUploadSlot(idx, { description: e.target.value })
+                        }
+                      />
+                    </div>
+
+                    <FileFormatCheckboxes
+                      label={`Accepted File Formats (${slot.heading.trim() || `Additional File #${idx + 1}`}) *`}
+                      selectedExtensions={slot.accepted_extensions}
+                      onChange={(exts) => updateExtraUploadSlot(idx, { accepted_extensions: exts })}
+                    />
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

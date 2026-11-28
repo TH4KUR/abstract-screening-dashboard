@@ -4,10 +4,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { EventManager } from '../../src/components/admin/EventManager';
 import { FinalSubmissionWizard } from '../../src/components/participant/FinalSubmissionWizard';
 import { ScreeningWorkspace } from '../../src/components/screening/ScreeningWorkspace';
+import { localSandbox } from '../../src/testing/localSandbox';
 import { EventRecord, JudgeSubmissionItem } from '../../src/types/domain';
 
 const { MOCK_UPSERT_EVENT, MOCK_SUBMIT_ABSTRACT } = vi.hoisted(() => ({
-  MOCK_UPSERT_EVENT: vi.fn(async (payload: Record<string, unknown>) => ({
+  MOCK_UPSERT_EVENT: vi.fn(async (payload: Partial<EventRecord>) => ({
     id: 'ev-new',
     ...payload,
   })),
@@ -48,10 +49,22 @@ const MOCK_JUDGE_ITEMS: JudgeSubmissionItem[] = [
     structured_content: null,
     extracted_media: null,
     structured_status: 'not_applicable',
-    extra_file_heading: 'Presentation Slides',
-    extra_drive_file_id: 'EXTRA_SLIDES_ID',
-    extra_drive_preview_url: 'https://drive.google.com/file/d/EXTRA_SLIDES_ID/preview',
-    extra_original_filename: 'slides.pptx',
+    extra_files: [
+      {
+        slot_key: 'slot-slides',
+        heading: 'Presentation Slides',
+        drive_file_id: 'EXTRA_SLIDES_ID',
+        drive_preview_url: 'https://drive.google.com/file/d/EXTRA_SLIDES_ID/preview',
+        original_filename: 'slides.pptx',
+      },
+      {
+        slot_key: 'slot-poster',
+        heading: 'Annotated Poster',
+        drive_file_id: 'EXTRA_POSTER_ID',
+        drive_preview_url: 'https://drive.google.com/file/d/EXTRA_POSTER_ID/preview',
+        original_filename: 'poster.pdf',
+      },
+    ],
     my_evaluation_id: null,
     my_total_weighted_score: null,
     my_overall_comment: null,
@@ -72,11 +85,11 @@ vi.mock('../../src/services/evaluationService', () => ({
   submitJudgeEvaluation: vi.fn(),
 }));
 
-const MOCK_EVENT_WITH_EXTRA: EventRecord = {
+const MOCK_EVENT_MULTI_EXTRA: EventRecord = {
   id: 'ev-extra',
   slug: 'poster-symposium',
   name: 'Poster Symposium 2027',
-  description: 'Abstract + Presentation Slides',
+  description: 'Abstract + Slides + Ethics Declaration',
   round_mode: 'single_round',
   submission_type: 'document',
   preview_mode: 'drive_preview',
@@ -91,12 +104,26 @@ const MOCK_EVENT_WITH_EXTRA: EventRecord = {
   finals_accepted_extensions: ['.doc', '.docx'],
   finals_max_file_size_bytes: 5 * 1024 * 1024,
   finals_deadline: null,
-  extra_upload_enabled: true,
-  extra_upload_required: true,
-  extra_upload_heading: 'Presentation Slides',
-  extra_upload_description: 'Upload your final blind PPTX or PDF slide deck.',
-  extra_upload_accepted_extensions: ['.ppt', '.pptx', '.pdf'],
-  extra_upload_max_file_size_bytes: 10 * 1024 * 1024,
+  extra_upload_slots: [
+    {
+      id: 'slot-slides',
+      heading: 'Presentation Slides',
+      description: 'Upload your final blind PPTX or PDF slide deck.',
+      required: true,
+      judges_can_view: true,
+      accepted_extensions: ['.ppt', '.pptx', '.pdf'],
+      max_file_size_bytes: 10 * 1024 * 1024,
+    },
+    {
+      id: 'slot-consent',
+      heading: 'Ethics Form',
+      description: 'Optional ethics approval form (hidden from judges).',
+      required: false,
+      judges_can_view: false,
+      accepted_extensions: ['.pdf', '.jpg', '.jpeg', '.png'],
+      max_file_size_bytes: 5 * 1024 * 1024,
+    },
+  ],
   status: 'active',
   allow_reevaluation: true,
   allow_cross_judge_scores: false,
@@ -121,9 +148,9 @@ vi.mock('../../src/hooks/useAuth', () => ({
 
 vi.mock('../../src/hooks/useEventContext', () => ({
   useEventContext: () => ({
-    events: [MOCK_EVENT_WITH_EXTRA],
-    selectedEventId: MOCK_EVENT_WITH_EXTRA.id,
-    selectedEvent: MOCK_EVENT_WITH_EXTRA,
+    events: [MOCK_EVENT_MULTI_EXTRA],
+    selectedEventId: MOCK_EVENT_MULTI_EXTRA.id,
+    selectedEvent: MOCK_EVENT_MULTI_EXTRA,
     selectedRound: 'prelims' as const,
     setSelectedEventId: vi.fn(),
     setSelectedRound: vi.fn(),
@@ -131,8 +158,8 @@ vi.mock('../../src/hooks/useEventContext', () => ({
   }),
 }));
 
-describe('EventManager Extended Formats & Extra Upload Config', () => {
-  it('saves extended primary formats and additional upload heading, description, and required status', async () => {
+describe('EventManager Multi-Slot Additional Uploads & Judge Visibility Toggle', () => {
+  it('supports adding multiple upload slots and toggling per-slot Judges Can View visibility', async () => {
     MOCK_UPSERT_EVENT.mockClear();
     const { container } = render(<EventManager />);
 
@@ -143,20 +170,28 @@ describe('EventManager Extended Formats & Extra Upload Config', () => {
     fireEvent.change(deadlineInput, { target: { value: '2027-03-01T10:00' } });
 
     // Select PDF and PNG formats on primary event formats
-    const pdfCheckboxes = screen.getAllByLabelText(/PDF Document \(\.pdf\)/i);
-    fireEvent.click(pdfCheckboxes[0]);
-    const pngCheckboxes = screen.getAllByLabelText(/PNG Image \(\.png\)/i);
-    fireEvent.click(pngCheckboxes[0]);
+    fireEvent.click(screen.getAllByLabelText(/PDF Document \(\.pdf\)/i)[0]);
+    fireEvent.click(screen.getAllByLabelText(/PNG Image \(\.png\)/i)[0]);
 
-    // Turn ON Additional File Upload
-    fireEvent.click(screen.getByLabelText(/Enable Additional File Upload Option/i));
-    fireEvent.change(screen.getByLabelText(/Additional Upload Heading/i), {
+    // Add 1st additional upload slot
+    fireEvent.click(screen.getByRole('button', { name: /Add Additional File Upload/i }));
+    fireEvent.change(screen.getByLabelText(/Heading #1/i), {
       target: { value: 'Presentation Slides' },
     });
-    fireEvent.change(screen.getByLabelText(/Additional Upload Description/i), {
+    fireEvent.change(screen.getByLabelText(/Description \/ Instructions \(#1\)/i), {
       target: { value: 'Attach blind slides without author names.' },
     });
-    fireEvent.click(screen.getByLabelText(/Required for submission/i));
+
+    // Button changes to "Add Another File Upload" -> add 2nd slot and toggle Judge visibility OFF
+    fireEvent.click(screen.getByRole('button', { name: /Add Another File Upload/i }));
+    fireEvent.change(screen.getByLabelText(/Heading #2/i), {
+      target: { value: 'Ethics Clearance' },
+    });
+    const judgeToggleBtns = screen.getAllByRole('button', { name: /Judges Can View:/i });
+    expect(judgeToggleBtns).toHaveLength(2);
+    expect(judgeToggleBtns[1]).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(judgeToggleBtns[1]);
+    expect(judgeToggleBtns[1]).toHaveAttribute('aria-pressed', 'false');
 
     fireEvent.submit(container.querySelector('form')!);
 
@@ -164,27 +199,49 @@ describe('EventManager Extended Formats & Extra Upload Config', () => {
     const payload = MOCK_UPSERT_EVENT.mock.calls[0][0];
     expect(payload.accepted_extensions).toContain('.pdf');
     expect(payload.accepted_extensions).toContain('.png');
-    expect(payload.extra_upload_enabled).toBe(true);
-    expect(payload.extra_upload_required).toBe(true);
-    expect(payload.extra_upload_heading).toBe('Presentation Slides');
-    expect(payload.extra_upload_description).toBe('Attach blind slides without author names.');
+    expect(payload.extra_upload_slots).toHaveLength(2);
+    expect(payload.extra_upload_slots?.[0]).toMatchObject({
+      heading: 'Presentation Slides',
+      judges_can_view: true,
+    });
+    expect(payload.extra_upload_slots?.[1]).toMatchObject({
+      heading: 'Ethics Clearance',
+      judges_can_view: false,
+    });
+  });
+
+  it('rejects duplicate headings so Drive subfolders never collide', async () => {
+    MOCK_UPSERT_EVENT.mockClear();
+    const { container } = render(<EventManager />);
+
+    const nameInput = container.querySelector('form input.input') as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: 'Dup Test' } });
+    const deadlineInput = container.querySelector('input[type="datetime-local"]') as HTMLInputElement;
+    fireEvent.change(deadlineInput, { target: { value: '2027-03-01T10:00' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Add Additional File Upload/i }));
+    fireEvent.change(screen.getByLabelText(/Heading #1/i), { target: { value: 'Slides' } });
+    fireEvent.click(screen.getByRole('button', { name: /Add Another File Upload/i }));
+    fireEvent.change(screen.getByLabelText(/Heading #2/i), { target: { value: 'slides' } });
+
+    fireEvent.submit(container.querySelector('form')!);
+    expect(await screen.findByText(/Duplicate Additional Upload Heading/i)).toBeInTheDocument();
+    expect(MOCK_UPSERT_EVENT).not.toHaveBeenCalled();
   });
 });
 
-describe('FinalSubmissionWizard Additional Upload Enforcement', () => {
-  it('renders custom heading & description and enforces required additional upload before enabling submit', () => {
+describe('FinalSubmissionWizard Multi-Slot Enforcement', () => {
+  it('renders multiple upload slots and enforces required vs optional slots cleanly', () => {
     render(
       <FinalSubmissionWizard
-        event={MOCK_EVENT_WITH_EXTRA}
+        event={MOCK_EVENT_MULTI_EXTRA}
         submissionRound="prelims"
         onSuccess={vi.fn()}
       />,
     );
 
     expect(screen.getByText('Presentation Slides')).toBeInTheDocument();
-    expect(
-      screen.getByText('Upload your final blind PPTX or PDF slide deck.'),
-    ).toBeInTheDocument();
+    expect(screen.getByText('Ethics Form')).toBeInTheDocument();
 
     const submitBtn = screen.getByRole('button', { name: /Submit Final Abstract/i });
     fireEvent.change(screen.getByLabelText(/Abstract Title/i), {
@@ -200,7 +257,7 @@ describe('FinalSubmissionWizard Additional Upload Enforcement', () => {
     });
     fireEvent.click(screen.getByRole('checkbox'));
 
-    // Still disabled because Presentation Slides is required
+    // Disabled until required Presentation Slides is attached (Ethics Form is optional)
     expect(submitBtn).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText(/Presentation Slides/i), {
@@ -216,8 +273,8 @@ describe('FinalSubmissionWizard Additional Upload Enforcement', () => {
   });
 });
 
-describe('ScreeningWorkspace Extra File Switcher', () => {
-  it('allows switching between Primary Submission and heading-named extra file preview', async () => {
+describe('ScreeningWorkspace & Sandbox Judge Visibility Isolation', () => {
+  it('switches across Primary Submission and multiple heading tabs cleanly', async () => {
     render(
       <MemoryRouter>
         <ScreeningWorkspace />
@@ -225,17 +282,83 @@ describe('ScreeningWorkspace Extra File Switcher', () => {
     );
 
     const primaryTab = await screen.findByRole('tab', { name: /Primary Submission/i });
-    const extraTab = screen.getByRole('tab', { name: /Presentation Slides/i });
+    const slidesTab = screen.getByRole('tab', { name: /Presentation Slides/i });
+    const posterTab = screen.getByRole('tab', { name: /Annotated Poster/i });
     expect(primaryTab).toHaveAttribute('aria-selected', 'true');
 
-    const iframe = document.querySelector('.preview-frame-stage iframe') as HTMLIFrameElement;
-    expect(iframe.src).toContain('PRIMARY_FILE_ID');
-
-    fireEvent.click(extraTab);
-    expect(extraTab).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(slidesTab);
     expect((document.querySelector('.preview-frame-stage iframe') as HTMLIFrameElement).src).toContain(
       'EXTRA_SLIDES_ID',
     );
+
+    fireEvent.click(posterTab);
+    expect((document.querySelector('.preview-frame-stage iframe') as HTMLIFrameElement).src).toContain(
+      'EXTRA_POSTER_ID',
+    );
+  });
+
+  it('hides extra files with judges_can_view=false from localSandbox.fetchJudgeQueue while preserving them in fetchTeamHeadQueue', () => {
+    const created = localSandbox.upsertEvent({
+      name: 'Dual Slot Sandbox Event',
+      submission_type: 'document',
+      accepted_extensions: ['.pdf'],
+      extra_upload_slots: [
+        {
+          id: 'slot-visible',
+          heading: 'Visible Slides',
+          description: null,
+          required: false,
+          judges_can_view: true,
+          accepted_extensions: ['.pdf'],
+          max_file_size_bytes: 5 * 1024 * 1024,
+        },
+        {
+          id: 'slot-secret',
+          heading: 'Confidential Ethics',
+          description: null,
+          required: false,
+          judges_can_view: false,
+          accepted_extensions: ['.pdf'],
+          max_file_size_bytes: 5 * 1024 * 1024,
+        },
+      ],
+    });
+
+    // Assign current admin as both judge & team_head on the sandbox event and upload dual extra files
+    localSandbox.assignEventRoleByEmail({
+      eventId: created.id,
+      email: 'admin@kriti2027.local',
+      fullName: 'Dr. Admin Coordinator',
+      role: 'judge',
+    });
+    localSandbox.assignEventRoleByEmail({
+      eventId: created.id,
+      email: 'admin@kriti2027.local',
+      fullName: 'Dr. Admin Coordinator',
+      role: 'team_head',
+    });
+
+    localSandbox.submitFinalAbstract({
+      eventId: created.id,
+      submissionRound: 'prelims',
+      abstractTitle: 'Visibility Isolation Study',
+      department: 'General Medicine',
+      file: new File(['%PDF-1.4'], 'main.pdf', { type: 'application/pdf' }),
+      extraFiles: [
+        { slotKey: 'slot-visible', file: new File(['%PDF-1.4'], 'slides.pdf') },
+        { slotKey: 'slot-secret', file: new File(['%PDF-1.4'], 'ethics.pdf') },
+      ],
+    });
+
+    const judgeQueue = localSandbox.fetchJudgeQueue(created.id, 'prelims');
+    expect(judgeQueue).toHaveLength(1);
+    expect(judgeQueue[0].extra_files?.map((f) => f.heading)).toEqual(['Visible Slides']);
+
+    const teamHeadQueue = localSandbox.fetchTeamHeadQueue(created.id, 'prelims');
+    expect(teamHeadQueue).toHaveLength(1);
+    expect(teamHeadQueue[0].extra_files?.map((f) => f.heading)).toEqual([
+      'Visible Slides',
+      'Confidential Ethics',
+    ]);
   });
 });
-

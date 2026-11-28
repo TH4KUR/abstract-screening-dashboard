@@ -19,6 +19,7 @@ export interface ParticipantSubmissionView {
   submission_files?: Array<{
     id: string;
     file_slot?: 'primary' | 'extra';
+    file_slot_key?: string;
     slot_heading?: string | null;
     original_filename: string;
     file_size_bytes: number;
@@ -28,18 +29,45 @@ export interface ParticipantSubmissionView {
   }>;
 }
 
+export interface ExtraFileUploadInput {
+  slotKey: string;
+  file: File;
+}
+
 export async function fetchMySubmissions(): Promise<ParticipantSubmissionView[]> {
   if (isLocalSandboxActive()) return localSandbox.fetchMySubmissions();
   const supabase = getSupabaseClient();
   const { data, error } = await supabase
     .from('submissions')
     .select(
-      'id, event_id, submission_round, title, department, blind_code, status, submission_version, is_locked, drive_file_id, drive_url, submitted_at, reopen_reason, submission_files(id, file_slot, slot_heading, original_filename, file_size_bytes, drive_preview_url, uploaded_at, is_current)',
+      'id, event_id, submission_round, title, department, blind_code, status, submission_version, is_locked, drive_file_id, drive_url, submitted_at, reopen_reason, submission_files(id, file_slot, file_slot_key, slot_heading, original_filename, file_size_bytes, drive_preview_url, uploaded_at, is_current)',
     )
     .order('created_at', { ascending: false });
 
   if (error) throw new Error(error.message);
   return (data ?? []) as ParticipantSubmissionView[];
+}
+
+function appendExtraFilesToFormData(
+  formData: FormData,
+  extraFile?: File | null,
+  extraFiles?: ExtraFileUploadInput[],
+): void {
+  const normalized =
+    extraFiles && extraFiles.length > 0
+      ? extraFiles
+      : extraFile
+        ? [{ slotKey: 'slot-1', file: extraFile }]
+        : [];
+
+  if (normalized.length === 0) return;
+
+  const meta = normalized.map((entry, idx) => {
+    const fieldName = `extra_file_${idx}`;
+    formData.append(fieldName, entry.file);
+    return { slot_key: entry.slotKey, field_name: fieldName };
+  });
+  formData.append('extra_files_meta', JSON.stringify(meta));
 }
 
 export async function submitFinalAbstract(params: {
@@ -49,6 +77,7 @@ export async function submitFinalAbstract(params: {
   department: string | null;
   file: File;
   extraFile?: File | null;
+  extraFiles?: ExtraFileUploadInput[];
   acknowledged: boolean;
 }): Promise<{ submission: ParticipantSubmissionView; blind_code: string }> {
   if (isLocalSandboxActive()) return localSandbox.submitFinalAbstract(params);
@@ -61,9 +90,7 @@ export async function submitFinalAbstract(params: {
   }
   formData.append('acknowledged', String(params.acknowledged));
   formData.append('file', params.file);
-  if (params.extraFile) {
-    formData.append('extra_file', params.extraFile);
-  }
+  appendExtraFilesToFormData(formData, params.extraFile, params.extraFiles);
 
   return await invokeEdgeFunction<{
     success: boolean;
@@ -79,10 +106,12 @@ export async function submitDebateVideo(params: {
   department: string | null;
   driveUrl: string;
   extraFile?: File | null;
+  extraFiles?: ExtraFileUploadInput[];
   acknowledged: boolean;
 }): Promise<{ submission: ParticipantSubmissionView }> {
   if (isLocalSandboxActive()) return localSandbox.submitDebateVideo(params);
-  if (params.extraFile) {
+  const hasMultiExtra = Boolean(params.extraFiles && params.extraFiles.length > 0);
+  if (hasMultiExtra || params.extraFile) {
     const formData = new FormData();
     formData.append('event_id', params.eventId);
     formData.append('submission_round', params.submissionRound);
@@ -92,7 +121,7 @@ export async function submitDebateVideo(params: {
     }
     formData.append('drive_url', params.driveUrl.trim());
     formData.append('acknowledged', String(params.acknowledged));
-    formData.append('extra_file', params.extraFile);
+    appendExtraFilesToFormData(formData, params.extraFile, params.extraFiles);
     return await invokeEdgeFunction<{
       success: boolean;
       submission: ParticipantSubmissionView;

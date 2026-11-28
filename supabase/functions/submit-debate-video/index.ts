@@ -4,8 +4,11 @@ import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts'
 import { normalizeDepartment } from '../_shared/departments.ts';
 import { syncDriveFolderPermissions } from '../_shared/drive/DriveFolderPermissions.ts';
 import { DriveVerificationError, verifyPublicDriveVideoLink } from '../_shared/drive/GoogleDriveVerifier.ts';
-import { validateDocumentBytes } from '../_shared/fileMagic.ts';
-import { buildSubmissionFilename, sanitizeStorageSegment } from '../_shared/filename.ts';
+import {
+  extractAndValidateExtraUploads,
+  uploadValidatedExtraFiles,
+} from '../_shared/extraUploadSlots.ts';
+import { sanitizeStorageSegment } from '../_shared/filename.ts';
 import {
   createProviderForNode,
   recordUploadUsageAndThresholds,
@@ -28,22 +31,22 @@ Deno.serve(async (req) => {
   }
 
   let usedNode: StorageNodeRecord | null = null;
-  let uploadedExtraObjectId: string | null = null;
+  const uploadedExtraObjectIds: string[] = [];
 
   try {
     const { adminClient, profile } = await requireAuthorisedProfile(req);
     const contentType = req.headers.get('content-type') ?? '';
 
+    let formData: FormData | null = null;
     let eventId = '';
     let submissionRound: 'prelims' | 'finals' = 'prelims';
     let title = '';
     let rawDepartment = '';
     let driveUrl = '';
     let acknowledged = false;
-    let extraFile: File | null = null;
 
     if (contentType.includes('multipart/form-data')) {
-      const formData = await req.formData();
+      formData = await req.formData();
       eventId = String(formData.get('event_id') ?? '').trim();
       submissionRound = String(formData.get('submission_round') ?? 'prelims').trim() as
         | 'prelims'
@@ -52,8 +55,6 @@ Deno.serve(async (req) => {
       rawDepartment = String(formData.get('department') ?? '').trim();
       driveUrl = String(formData.get('drive_url') ?? '').trim();
       acknowledged = String(formData.get('acknowledged') ?? '') === 'true';
-      const maybeExtra = formData.get('extra_file');
-      if (maybeExtra instanceof File) extraFile = maybeExtra;
     } else {
       const body = (await req.json()) as DebateVideoBody;
       eventId = (body.event_id ?? '').trim();
@@ -130,38 +131,11 @@ Deno.serve(async (req) => {
       throw new HttpError('Only published shortlisted finalists can submit to Finals', 403, 'NOT_FINALIST');
     }
 
-    const extraUploadEnabled = Boolean(event.extra_upload_enabled);
-    const extraUploadRequired = Boolean(event.extra_upload_required);
-    const extraHeading = String(event.extra_upload_heading ?? '').trim() || 'Additional Files';
-
-    if (extraUploadEnabled && extraUploadRequired && !extraFile) {
-      throw new HttpError(
-        `"${extraHeading}" file upload is required for this event.`,
-        400,
-        'EXTRA_FILE_REQUIRED',
-      );
-    }
-    if (!extraUploadEnabled && extraFile) {
-      throw new HttpError('Additional file upload is not enabled for this event.', 400, 'EXTRA_UPLOAD_DISABLED');
-    }
-
-    let extraBytes: Uint8Array | null = null;
-    let validatedExtra: Awaited<ReturnType<typeof validateDocumentBytes>> | null = null;
-    if (extraUploadEnabled && extraFile) {
-      const extraAcceptedExts: string[] = Array.isArray(event.extra_upload_accepted_extensions) &&
-        event.extra_upload_accepted_extensions.length > 0
-        ? event.extra_upload_accepted_extensions
-        : ['.doc', '.docx', '.ppt', '.pptx', '.pdf', '.jpg', '.jpeg', '.png', '.webp'];
-      const extraMaxBytes = Number(event.extra_upload_max_file_size_bytes || 10 * 1024 * 1024);
-      extraBytes = new Uint8Array(await extraFile.arrayBuffer());
-      validatedExtra = await validateDocumentBytes(
-        extraBytes,
-        extraFile.name,
-        extraFile.type,
-        extraAcceptedExts,
-        extraMaxBytes,
-      );
-    }
+    const validatedExtraItems = await extractAndValidateExtraUploads(formData, event);
+    const extraTotalIncomingBytes = validatedExtraItems.reduce(
+      (sum, item) => sum + item.bytes.length,
+      0,
+    );
 
     const verified = await verifyPublicDriveVideoLink(driveUrl);
 
@@ -182,18 +156,13 @@ Deno.serve(async (req) => {
     const blindCode =
       existing?.blind_code ?? (await generateUniqueEventBlindCode(adminClient, eventId));
 
-    let extraUploaded: {
-      objectPathOrFileId: string;
-      bucketOrFolderId: string;
-      previewUrl: string | null;
-      sizeBytes: number;
-    } | null = null;
+    let extraUploadedResults: Awaited<ReturnType<typeof uploadValidatedExtraFiles>> = [];
     let routingThresholds: Parameters<typeof recordUploadUsageAndThresholds>[4] | null = null;
 
-    if (extraFile && extraBytes && validatedExtra) {
+    if (validatedExtraItems.length > 0) {
       const { node, provider, thresholds } = await selectRoutableStorageNode(
         adminClient,
-        extraBytes.length,
+        extraTotalIncomingBytes,
       );
       usedNode = node;
       routingThresholds = thresholds;
@@ -208,24 +177,19 @@ Deno.serve(async (req) => {
         .filter((r: { id: string }) => r.id !== existing?.id)
         .map((r: { title: string }) => r.title);
       const eventFolderName = sanitizeStorageSegment(event.name, event.slug);
-      const extraFilename = buildSubmissionFilename({
-        title,
-        version: nextVersion,
-        extension: validatedExtra.extension,
-        blindCode,
-        existingTitles,
-      });
 
-      extraUploaded = await provider.uploadBlindDocument({
+      extraUploadedResults = await uploadValidatedExtraFiles({
+        provider,
         eventSlug: event.slug,
         eventFolderName,
         submissionRound,
-        subfolderName: extraHeading,
-        blindFilename: extraFilename,
-        mimeType: validatedExtra.mimeType,
-        bytes: extraBytes,
+        abstractTitle: title,
+        nextVersion,
+        blindCode,
+        existingTitles,
+        items: validatedExtraItems,
+        onUploadedObjectId: (objId) => uploadedExtraObjectIds.push(objId),
       });
-      uploadedExtraObjectId = extraUploaded.objectPathOrFileId;
     }
 
     const nowIso = new Date().toISOString();
@@ -280,45 +244,53 @@ Deno.serve(async (req) => {
       submissionRow = data;
     }
 
-    if (extraUploaded && usedNode && extraFile && validatedExtra && routingThresholds) {
-      const { error: extraFileErr } = await adminClient.from('submission_files').insert({
+    if (extraUploadedResults.length > 0 && usedNode && routingThresholds) {
+      const extraRows = extraUploadedResults.map(({ item, uploaded: exUp }) => ({
         submission_id: submissionRow.id,
-        storage_node_id: usedNode.id,
+        storage_node_id: usedNode!.id,
         file_slot: 'extra',
-        slot_heading: extraHeading,
+        file_slot_key: item.slot.id,
+        slot_heading: item.slot.heading,
         submission_version: nextVersion,
-        bucket_or_folder_id: extraUploaded.bucketOrFolderId,
-        object_path_or_file_id: extraUploaded.objectPathOrFileId,
-        drive_preview_url: extraUploaded.previewUrl,
-        original_filename: extraFile.name,
-        mime_type: validatedExtra.mimeType,
-        file_size_bytes: extraUploaded.sizeBytes,
-        sha256_checksum: validatedExtra.sha256,
+        bucket_or_folder_id: exUp.bucketOrFolderId,
+        object_path_or_file_id: exUp.objectPathOrFileId,
+        drive_preview_url: exUp.previewUrl,
+        original_filename: item.file.name,
+        mime_type: item.validated.mimeType,
+        file_size_bytes: exUp.sizeBytes,
+        sha256_checksum: item.validated.sha256,
         structured_content: null,
         extracted_media: null,
         structured_status: 'not_applicable',
         structured_error: null,
         extraction_version: 1,
         is_current: true,
-      });
+      }));
+      const { error: extraFileErr } = await adminClient.from('submission_files').insert(extraRows);
       if (extraFileErr) throw new Error(`Failed saving additional file metadata: ${extraFileErr.message}`);
 
+      const totalExtraBytes = extraUploadedResults.reduce((s, r) => s + r.uploaded.sizeBytes, 0);
       await recordUploadUsageAndThresholds(
         adminClient,
         usedNode,
         submissionRow.id,
-        extraUploaded.sizeBytes,
+        totalExtraBytes,
         routingThresholds,
       );
 
-      if (usedNode.provider_type === 'google_drive' && extraUploaded.bucketOrFolderId) {
-        await syncDriveFolderPermissions(adminClient, {
-          nodeId: usedNode.id,
-          eventId,
-          folderId: extraUploaded.bucketOrFolderId,
-        }).catch((syncErr) =>
-          console.warn('[submit-debate-video] folder permission sync warning:', syncErr),
+      if (usedNode.provider_type === 'google_drive') {
+        const folderIds = Array.from(
+          new Set(extraUploadedResults.map((r) => r.uploaded.bucketOrFolderId).filter(Boolean)),
         );
+        for (const fId of folderIds) {
+          await syncDriveFolderPermissions(adminClient, {
+            nodeId: usedNode.id,
+            eventId,
+            folderId: fId,
+          }).catch((syncErr) =>
+            console.warn('[submit-debate-video] folder permission sync warning:', syncErr),
+          );
+        }
       }
     }
 
@@ -333,16 +305,18 @@ Deno.serve(async (req) => {
         drive_file_id: verified.fileId,
         blind_code: submissionRow.blind_code,
         department: canonicalDepartment,
-        has_extra_file: Boolean(extraUploaded),
-        extra_file_heading: extraUploaded ? extraHeading : null,
+        extra_files_count: extraUploadedResults.length,
+        extra_file_headings: extraUploadedResults.map((r) => r.item.slot.heading),
       },
     });
 
     return jsonResponse({ success: true, submission: submissionRow, verified }, 200, req);
   } catch (err) {
-    if (usedNode && uploadedExtraObjectId) {
+    if (usedNode && uploadedExtraObjectIds.length > 0) {
       const provider = createProviderForNode(usedNode);
-      await provider.deleteObject(uploadedExtraObjectId).catch(() => undefined);
+      await Promise.all(
+        uploadedExtraObjectIds.map((exId) => provider.deleteObject(exId).catch(() => undefined)),
+      );
     }
     if (err instanceof HttpError || err instanceof DriveVerificationError) {
       return errorResponse(err.message, err.status, err.code, req);
