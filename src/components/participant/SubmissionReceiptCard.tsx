@@ -1,14 +1,20 @@
-import { Eye, Lock } from 'lucide-react';
+import { useState } from 'react';
+import { Eye, Lock, Upload } from 'lucide-react';
 import { FINAL_SUBMISSION_CONFIRMATION_MSG, toParticipantFacingStatus } from '../../config/constants';
-import { ParticipantSubmissionView } from '../../services/submissionService';
-import { EventRecord } from '../../types/domain';
+import { resolveEventExtraUploadSlots } from '../../config/fileTypes';
+import { useNetworkStatus } from '../../hooks/useNetworkStatus';
+import { ParticipantSubmissionView, uploadLateExtraFiles } from '../../services/submissionService';
+import { EventRecord, ExtraUploadSlotConfig } from '../../types/domain';
+import { validateDocumentFileClient } from '../../utils/fileValidation';
 import { StatusBadge } from '../common/StatusBadge';
+import { ExtraUploadSlotInput } from './ExtraUploadSlotInput';
 
 interface SubmissionReceiptCardProps {
   event: EventRecord;
   submission: ParticipantSubmissionView;
   isShortlistPublished?: boolean;
   onOpenViewer: (submission: ParticipantSubmissionView, slotKey?: string) => void;
+  onUploaded?: () => void;
 }
 
 export function SubmissionReceiptCard({
@@ -16,9 +22,83 @@ export function SubmissionReceiptCard({
   submission,
   isShortlistPublished = false,
   onOpenViewer,
+  onUploaded,
 }: SubmissionReceiptCardProps) {
+  const online = useNetworkStatus();
+  const [lateFilesMap, setLateFilesMap] = useState<Record<string, File | null>>({});
+  const [uploadingSlotId, setUploadingSlotId] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+
   const extraFiles =
     submission.submission_files?.filter((f) => f.file_slot === 'extra' && f.is_current) ?? [];
+  const uploadedKeys = new Set(extraFiles.map((f) => f.file_slot_key).filter(Boolean));
+  const uploadedHeadings = new Set(
+    extraFiles
+      .map((f) => f.slot_heading?.trim().toLowerCase())
+      .filter((h): h is string => Boolean(h)),
+  );
+
+  const remainingSlots = resolveEventExtraUploadSlots(event).filter(
+    (slot) => !uploadedKeys.has(slot.id) && !uploadedHeadings.has(slot.heading.toLowerCase()),
+  );
+
+  const roundDeadline =
+    submission.submission_round === 'finals' ? event.finals_deadline : event.submission_deadline;
+  const deadlinePassed = roundDeadline ? Date.now() > new Date(roundDeadline).getTime() : false;
+  const canUploadRemaining =
+    remainingSlots.length > 0 &&
+    event.status === 'active' &&
+    submission.status !== 'archived' &&
+    !deadlinePassed;
+
+  const handleLateFileChange = (slot: ExtraUploadSlotConfig, file: File | null) => {
+    setLateFilesMap((prev) => ({ ...prev, [slot.id]: file }));
+    setUploadError(null);
+    setUploadNotice(null);
+    if (file) {
+      const check = validateDocumentFileClient(
+        file,
+        slot.accepted_extensions,
+        slot.max_file_size_bytes,
+      );
+      if (!check.valid) {
+        setUploadError(check.error ?? `Invalid file for "${slot.heading}"`);
+      }
+    }
+  };
+
+  const handleLateUpload = async (slot: ExtraUploadSlotConfig) => {
+    const file = lateFilesMap[slot.id];
+    if (!file) return;
+    const check = validateDocumentFileClient(
+      file,
+      slot.accepted_extensions,
+      slot.max_file_size_bytes,
+    );
+    if (!check.valid) {
+      setUploadError(check.error ?? `Invalid file for "${slot.heading}"`);
+      return;
+    }
+
+    setUploadingSlotId(slot.id);
+    setUploadError(null);
+    setUploadNotice(null);
+    try {
+      await uploadLateExtraFiles({
+        submissionId: submission.id,
+        extraFiles: [{ slotKey: slot.id, file }],
+      });
+      setLateFilesMap((prev) => ({ ...prev, [slot.id]: null }));
+      setUploadNotice(`Uploaded "${slot.heading}" successfully.`);
+      onUploaded?.();
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : `Failed uploading "${slot.heading}"`);
+    } finally {
+      setUploadingSlotId(null);
+    }
+  };
+
   return (
     <div
       style={{
@@ -39,7 +119,15 @@ export function SubmissionReceiptCard({
           marginBottom: '10px',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, color: 'var(--success-text)' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            fontWeight: 700,
+            color: 'var(--success-text)',
+          }}
+        >
           <Lock size={16} />
           <span>FINAL SUBMISSION RECEIVED</span>
         </div>
@@ -83,7 +171,11 @@ export function SubmissionReceiptCard({
       </div>
 
       <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-        <button type="button" className="btn btn-primary" onClick={() => onOpenViewer(submission, 'primary')}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => onOpenViewer(submission, 'primary')}
+        >
           <Eye size={15} />
           View Submitted Abstract (Read-Only)
         </button>
@@ -99,7 +191,69 @@ export function SubmissionReceiptCard({
           </button>
         ))}
       </div>
+
+      {canUploadRemaining && (
+        <div
+          style={{
+            marginTop: '16px',
+            paddingTop: '14px',
+            borderTop: '1px solid var(--border)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+          }}
+        >
+          <div>
+            <strong style={{ fontSize: '13.5px', color: 'var(--text)' }}>
+              Remaining Additional Documents
+            </strong>
+            <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', marginTop: '2px' }}>
+              You can upload these remaining documents while submissions for this round remain open.
+            </p>
+          </div>
+
+          {uploadNotice && <div className="alert success">{uploadNotice}</div>}
+          {uploadError && (
+            <div className="alert error" role="alert">
+              {uploadError}
+            </div>
+          )}
+
+          {remainingSlots.map((slot) => {
+            const attached = lateFilesMap[slot.id] ?? null;
+            const isSlotValid =
+              attached !== null &&
+              validateDocumentFileClient(
+                attached,
+                slot.accepted_extensions,
+                slot.max_file_size_bytes,
+              ).valid;
+            const isBusy = uploadingSlotId === slot.id;
+
+            return (
+              <ExtraUploadSlotInput
+                key={slot.id}
+                inputId={`late-extra-${submission.id}-${slot.id}`}
+                slot={slot}
+                file={attached}
+                disabled={uploadingSlotId !== null || !online}
+                onFileChange={(file) => handleLateFileChange(slot, file)}
+                actionButton={
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={!isSlotValid || uploadingSlotId !== null || !online}
+                    onClick={() => handleLateUpload(slot)}
+                  >
+                    <Upload size={13} aria-hidden="true" />
+                    {isBusy ? 'Uploading...' : `Upload ${slot.heading}`}
+                  </button>
+                }
+              />
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
-

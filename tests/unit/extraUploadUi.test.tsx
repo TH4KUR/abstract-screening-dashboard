@@ -3,11 +3,12 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { EventManager } from '../../src/components/admin/EventManager';
 import { FinalSubmissionWizard } from '../../src/components/participant/FinalSubmissionWizard';
+import { SubmissionReceiptCard } from '../../src/components/participant/SubmissionReceiptCard';
 import { ScreeningWorkspace } from '../../src/components/screening/ScreeningWorkspace';
 import { localSandbox } from '../../src/testing/localSandbox';
 import { EventRecord, JudgeSubmissionItem } from '../../src/types/domain';
 
-const { MOCK_UPSERT_EVENT, MOCK_SUBMIT_ABSTRACT } = vi.hoisted(() => ({
+const { MOCK_UPSERT_EVENT, MOCK_SUBMIT_ABSTRACT, MOCK_UPLOAD_LATE_EXTRA } = vi.hoisted(() => ({
   MOCK_UPSERT_EVENT: vi.fn(async (payload: Partial<EventRecord>) => ({
     id: 'ev-new',
     ...payload,
@@ -15,6 +16,10 @@ const { MOCK_UPSERT_EVENT, MOCK_SUBMIT_ABSTRACT } = vi.hoisted(() => ({
   MOCK_SUBMIT_ABSTRACT: vi.fn(async () => ({
     submission: { id: 'sub-new' },
     blind_code: 'AB12C',
+  })),
+  MOCK_UPLOAD_LATE_EXTRA: vi.fn(async () => ({
+    uploaded_count: 1,
+    uploaded_headings: ['Ethics Form'],
   })),
 }));
 
@@ -27,6 +32,7 @@ vi.mock('../../src/services/eventService', () => ({
 vi.mock('../../src/services/submissionService', () => ({
   submitFinalAbstract: MOCK_SUBMIT_ABSTRACT,
   submitDebateVideo: vi.fn(),
+  uploadLateExtraFiles: MOCK_UPLOAD_LATE_EXTRA,
   fetchMySubmissions: vi.fn(async () => []),
   reopenFinalSubmission: vi.fn(),
 }));
@@ -231,10 +237,10 @@ describe('EventManager Multi-Slot Additional Uploads & Judge Visibility Toggle',
 });
 
 describe('FinalSubmissionWizard Multi-Slot Enforcement', () => {
-  it('renders multiple upload slots and enforces required vs optional slots cleanly', () => {
+  it('renders multiple upload slots without (Optional) text and enforces required vs optional slots cleanly', () => {
     render(
       <FinalSubmissionWizard
-        event={MOCK_EVENT_MULTI_EXTRA}
+        event={{ ...MOCK_EVENT_MULTI_EXTRA, requires_department: false }}
         submissionRound="prelims"
         onSuccess={vi.fn()}
       />,
@@ -242,13 +248,11 @@ describe('FinalSubmissionWizard Multi-Slot Enforcement', () => {
 
     expect(screen.getByText('Presentation Slides')).toBeInTheDocument();
     expect(screen.getByText('Ethics Form')).toBeInTheDocument();
+    expect(screen.queryByText(/\(Optional\)/i)).toBeNull();
 
     const submitBtn = screen.getByRole('button', { name: /Submit Final Abstract/i });
     fireEvent.change(screen.getByLabelText(/Abstract Title/i), {
       target: { value: 'Clinical Outcome Study' },
-    });
-    fireEvent.change(screen.getByLabelText(/Medical College \/ Hospital Department/i), {
-      target: { value: 'General Medicine' },
     });
     fireEvent.change(screen.getByLabelText(/Upload Final Document/i), {
       target: {
@@ -257,7 +261,7 @@ describe('FinalSubmissionWizard Multi-Slot Enforcement', () => {
     });
     fireEvent.click(screen.getByRole('checkbox'));
 
-    // Disabled until required Presentation Slides is attached (Ethics Form is optional)
+    // Disabled until required Presentation Slides is attached (Ethics Form remains non-blocking)
     expect(submitBtn).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText(/Presentation Slides/i), {
@@ -270,6 +274,78 @@ describe('FinalSubmissionWizard Multi-Slot Enforcement', () => {
       },
     });
     expect(submitBtn).toBeEnabled();
+  });
+
+  it('keeps unsubmitted extra slots open inside SubmissionReceiptCard after primary submission', async () => {
+    MOCK_UPLOAD_LATE_EXTRA.mockClear();
+    const onUploaded = vi.fn();
+
+    render(
+      <SubmissionReceiptCard
+        event={MOCK_EVENT_MULTI_EXTRA}
+        submission={{
+          id: 'sub-locked-1',
+          event_id: MOCK_EVENT_MULTI_EXTRA.id,
+          submission_round: 'prelims',
+          title: 'Locked Primary Study',
+          department: 'General Medicine',
+          blind_code: 'ZK11Q',
+          status: 'final',
+          submission_version: 1,
+          is_locked: true,
+          drive_file_id: 'PRIMARY_FILE',
+          drive_url: 'https://drive.google.com/file/d/PRIMARY_FILE/preview',
+          submitted_at: new Date().toISOString(),
+          reopen_reason: null,
+          submission_files: [
+            {
+              id: 'sf-primary',
+              file_slot: 'primary',
+              file_slot_key: 'primary',
+              slot_heading: null,
+              original_filename: 'abstract.pdf',
+              file_size_bytes: 1200,
+              drive_preview_url: 'https://drive.google.com/file/d/PRIMARY_FILE/preview',
+              uploaded_at: new Date().toISOString(),
+              is_current: true,
+            },
+            {
+              id: 'sf-slides',
+              file_slot: 'extra',
+              file_slot_key: 'slot-slides',
+              slot_heading: 'Presentation Slides',
+              original_filename: 'slides.pptx',
+              file_size_bytes: 3400,
+              drive_preview_url: 'https://drive.google.com/file/d/SLIDES/preview',
+              uploaded_at: new Date().toISOString(),
+              is_current: true,
+            },
+          ],
+        }}
+        onOpenViewer={vi.fn()}
+        onUploaded={onUploaded}
+      />,
+    );
+
+    // Submitted slot shows Read-Only View button; unsubmitted Ethics Form remains open to upload without "(Optional)" text
+    expect(screen.getByRole('button', { name: /View Presentation Slides/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Upload Presentation Slides/i })).toBeNull();
+    expect(screen.queryByText(/\(Optional\)/i)).toBeNull();
+
+    const lateUploadBtn = screen.getByRole('button', { name: /Upload Ethics Form/i });
+    expect(lateUploadBtn).toBeDisabled();
+
+    const lateFile = new File(['%PDF-1.4'], 'ethics.pdf', { type: 'application/pdf' });
+    fireEvent.change(screen.getByLabelText(/Ethics Form/i), { target: { files: [lateFile] } });
+    expect(lateUploadBtn).toBeEnabled();
+
+    fireEvent.click(lateUploadBtn);
+    await waitFor(() => expect(MOCK_UPLOAD_LATE_EXTRA).toHaveBeenCalledTimes(1));
+    expect(MOCK_UPLOAD_LATE_EXTRA).toHaveBeenCalledWith({
+      submissionId: 'sub-locked-1',
+      extraFiles: [{ slotKey: 'slot-consent', file: lateFile }],
+    });
+    expect(onUploaded).toHaveBeenCalledTimes(1);
   });
 });
 

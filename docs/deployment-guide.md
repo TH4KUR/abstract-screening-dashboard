@@ -10,7 +10,7 @@ This guide walks you step by step through deploying the **Centralised Multi-Even
 
 Your platform runs across three connected pieces:
 
-1. **Supabase (Backend & Database):** Stores events, delegate registrations, rubrics, scores, and audit logs; handles "Sign in with Google"; and runs 9 secure server-side Edge Functions.
+1. **Supabase (Backend & Database):** Stores events, delegate registrations, rubrics, scores, and audit logs; handles "Sign in with Google"; and runs 10 secure server-side Edge Functions.
 2. **Google Cloud & Storage Gmail Account(s):** Lets users sign in with their Google account, and stores uploaded delegate abstract files cleanly inside folders (`Prelims/<Event Name>/` and `Finals/<Event Name>/`) on a dedicated Storage Gmail's Google Drive.
 3. **Vercel / Netlify / Cloudflare Pages (Website Host):** Serves the React web app URL that delegates, judges, team heads, and admins open in their browser.
 
@@ -60,14 +60,14 @@ npx supabase login
 npx supabase link --project-ref <YOUR_PROJECT_REF>
 npx supabase db push --remote
 ```
-When asked for your database password, enter the Database Password you created in Step 1. Passing `--remote` tells the Supabase CLI to apply the schema to your linked cloud Supabase project instead of a local Docker database. Running `supabase db push --remote` automatically executes all 13 schema files (`0001` through `0013`) in order.
+When asked for your database password, enter the Database Password you created in Step 1. Passing `--remote` tells the Supabase CLI to apply the schema to your linked cloud Supabase project instead of a local Docker database. Running `supabase db push --remote` automatically executes all 14 schema files (`0001` through `0014`) in order.
 
 Then open **Supabase Dashboard → SQL Editor → New Query**, paste the contents of `supabase/seed.sql`, and click **Run** *(this inserts baseline standby rows for Storage Node A and Node B so you can activate Node A in Step 8)*.
 
 ### Option B — Manual Setup in Supabase Web Dashboard (No CLI Needed)
 
 1. In Supabase Dashboard left sidebar, click **SQL Editor** → **New query**.
-2. Open each file in `supabase/migrations/` **one by one in exact numeric order (`0001` first, `0013` last)**, paste its SQL into the editor, and click **Run**:
+2. Open each file in `supabase/migrations/` **one by one in exact numeric order (`0001` first, `0014` last)**, paste its SQL into the editor, and click **Run**:
    1. `supabase/migrations/0001_initial_schema.sql`
    2. `supabase/migrations/0002_rls_and_security_functions.sql`
    3. `supabase/migrations/0003_analytics_and_team_head_rpcs.sql`
@@ -81,6 +81,7 @@ Then open **Supabase Dashboard → SQL Editor → New Query**, paste the content
    11. `supabase/migrations/0011_restrict_team_head_drive_folders.sql`
    12. `supabase/migrations/0012_teams_and_extraction_version.sql`
    13. `supabase/migrations/0013_file_types_and_extra_upload.sql`
+   14. `supabase/migrations/0014_multi_extra_uploads_and_judge_visibility.sql`
 3. Finally, run `supabase/seed.sql` in a New Query to create the baseline `node_a` and `node_b` storage slots.
 
 ### Verify Database Setup
@@ -156,7 +157,7 @@ Because free GCP Service Accounts have **0 GB** of Google Drive storage quota on
 
 ---
 
-## Step 6 — Upload Backend Secrets & Deploy All 9 Supabase Edge Functions
+## Step 6 — Upload Backend Secrets & Deploy All 10 Supabase Edge Functions
 
 In your terminal (inside this project folder), set your backend secrets on Supabase. These are encrypted and stored inside Supabase, completely invisible to browsers:
 
@@ -175,13 +176,13 @@ npx supabase secrets set \
 - *(Optional: If you created a separate **Google Drive API** key in Step 3.5 for Debate Video checks, also set `GOOGLE_DRIVE_API_KEY="AIza..."` — never set dummy placeholder text. If omitted, Debate Video verification uses your configured Node A OAuth credentials automatically.)*
 - *(Optional: If using the **Connect Existing Supabase Delegate Table** feature against an external Supabase project, also set `EXTERNAL_DELEGATES_SUPABASE_SERVICE_KEY="that-projects-service-role-key"`.)*
 
-Now deploy all **9 Edge Functions** in one command (pass `--use-api` so Supabase bundles them on its servers without needing Docker installed/running locally):
+Now deploy all **10 Edge Functions** in one command (pass `--use-api` so Supabase bundles them on its servers without needing Docker installed/running locally):
 ```bash
 npx supabase functions deploy --use-api
 ```
-*(Or deploy individually with `--use-api`: `verify-access`, `import-participants`, `sync-external-delegates`, `submit-abstract`, `submit-debate-video`, `update-finalists`, `reopen-submission`, `storage-admin`, `extract-chronicles`.)*
+*(Or deploy individually with `--use-api`: `verify-access`, `import-participants`, `sync-external-delegates`, `submit-abstract`, `submit-debate-video`, `upload-extra-file`, `update-finalists`, `reopen-submission`, `storage-admin`, `extract-chronicles`.)*
 
-All 9 functions are configured in `supabase/config.toml` with `verify_jwt = true`. In **Supabase Dashboard → Edge Functions**, you should see all 9 listed, along with a **Logs** tab on each function for debugging.
+All 10 functions are configured in `supabase/config.toml` with `verify_jwt = true`. In **Supabase Dashboard → Edge Functions**, you should see all 10 listed, along with a **Logs** tab on each function for debugging.
 
 ---
 
@@ -296,9 +297,9 @@ Viewed in **Supabase Dashboard → Edge Functions → Secrets**.
 
 ### What Are Database Migrations? (Clean Slate vs Future Updates)
 
-The `supabase/migrations/` folder contains **13 numbered SQL scripts (`0001` through `0013`)** that build your database tables, security policies (RLS), blinded judge queries, ranking logic, team fields, extended file validation, and storage tables.
+The `supabase/migrations/` folder contains **14 numbered SQL scripts (`0001` through `0014`)** that build your database tables, security policies (RLS), blinded judge queries, ranking logic, team fields, extended file validation, and storage tables.
 
-- **If you started from a clean slate (Steps 1–8 above):** You already ran **all** migrations (`0001`–`0013`) plus `supabase/seed.sql` in Step 2. You do not need to run them again.
+- **If you started from a clean slate (Steps 1–8 above):** You already ran **all** migrations (`0001`–`0014`) plus `supabase/seed.sql` in Step 2. You do not need to run them again.
 - **If you already have a live deployment and pull new code updates later:**
   1. Pull the latest repository (`git pull`).
   2. Apply **only the new migration files** you haven't run yet:
@@ -324,6 +325,7 @@ The `supabase/migrations/` folder contains **13 numbered SQL scripts (`0001` thr
 | `0011_restrict_team_head_drive_folders.sql` | Restricts `get_team_head_drive_folders` strictly to event-round folders (no root folder exposure) |
 | `0012_teams_and_extraction_version.sql` | Extraction v2 auto-upgrade tracking, team columns on registrations, and team info in Team Head / Ranking / Chronicles RPCs |
 | `0013_file_types_and_extra_upload.sql` | Extended upload format support & per-event Additional File Upload (`file_slot`, `slot_heading`, custom Heading Drive subfolder, and updated RPCs) |
+| `0014_multi_extra_uploads_and_judge_visibility.sql` | Multiple additional upload slots (`extra_upload_slots`, `file_slot_key`) and per-slot DB-filtered judge visibility (`judges_can_view`) |
 | `supabase/seed.sql` | Inserts standby placeholder rows for `node_a` and `node_b` storage nodes (`ON CONFLICT DO NOTHING`) |
 
 ### Common Troubleshooting

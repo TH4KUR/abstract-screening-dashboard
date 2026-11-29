@@ -1498,6 +1498,53 @@ export const localSandbox = {
     return { submission: record as unknown as ParticipantSubmissionView };
   },
 
+  uploadLateExtraFiles(params: {
+    submissionId: string;
+    extraFiles: ExtraFileUploadInput[];
+  }): { uploaded_count: number; uploaded_headings: string[] } {
+    const profile = getCurrentProfile()!;
+    const sub = state.submissions.find(
+      (s) => s.id === params.submissionId && s.participant_id === profile.id,
+    );
+    if (!sub) {
+      throw new Error('Submission not found');
+    }
+    const ev = state.events.find((e) => e.id === sub.event_id);
+    if (!ev || ev.status !== 'active') {
+      throw new Error('Event is not accepting additional uploads.');
+    }
+    const slots = resolveEventExtraUploadSlots(ev);
+    const slotById = new Map(slots.map((s) => [s.id, s]));
+    const existingKeys = new Set((sub.extra_files ?? []).map((ef) => ef.slot_key));
+
+    const uploadedHeadings: string[] = [];
+    const nextExtraFiles = [...(sub.extra_files ?? [])];
+
+    for (const entry of params.extraFiles) {
+      const slot = slotById.get(entry.slotKey);
+      if (!slot) {
+        throw new Error(`Unknown additional upload slot "${entry.slotKey}"`);
+      }
+      if (existingKeys.has(slot.id)) {
+        throw new Error(`"${slot.heading}" has already been uploaded.`);
+      }
+      existingKeys.add(slot.id);
+      nextExtraFiles.push({
+        slot_key: slot.id,
+        heading: slot.heading,
+        drive_file_id: `1LocalDemoLateExtra_${slot.id}`,
+        drive_folder_id: `1DemoLocalFolder_${slot.heading.replace(/\s+/g, '_')}`,
+        drive_preview_url: 'about:blank',
+        original_filename: entry.file.name,
+        file_size_bytes: entry.file.size,
+      });
+      uploadedHeadings.push(slot.heading);
+    }
+
+    sub.extra_files = nextExtraFiles;
+    return { uploaded_count: uploadedHeadings.length, uploaded_headings: uploadedHeadings };
+  },
+
   reopenFinalSubmission(submissionId: string, reason: string) {
     requireSandboxAdmin();
     const sub = state.submissions.find((s) => s.id === submissionId);

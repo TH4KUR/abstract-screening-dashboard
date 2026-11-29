@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertTriangle, CheckCircle2, FileText, Paperclip, Video } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FileText, Video } from 'lucide-react';
 import {
   FINAL_SUBMISSION_ACK_TEXT,
   FINAL_SUBMISSION_WARNING,
@@ -16,6 +16,7 @@ import { EventRecord, SubmissionRound } from '../../types/domain';
 import { parseDriveFileIdClient } from '../../utils/driveUrl';
 import { formatBytes, validateDocumentFileClient } from '../../utils/fileValidation';
 import { ConfirmModal } from '../common/ConfirmModal';
+import { ExtraUploadSlotInput } from './ExtraUploadSlotInput';
 
 interface FinalSubmissionWizardProps {
   event: EventRecord;
@@ -72,9 +73,8 @@ export function FinalSubmissionWizard({
     slotId: string,
     slotExts: string[],
     slotMaxBytes: number,
-    e: React.ChangeEvent<HTMLInputElement>,
+    file: File | null,
   ) => {
-    const file = e.target.files?.[0] ?? null;
     setExtraFilesMap((prev) => ({ ...prev, [slotId]: file }));
     setValidationError(null);
     if (file) {
@@ -235,7 +235,7 @@ export function FinalSubmissionWizard({
 
         <div>
           <label className="field-label" htmlFor={`dept-${event.id}-${submissionRound}`}>
-            Medical College / Hospital Department {requiresDept ? '*' : '(Optional)'}
+            Medical College / Hospital Department{requiresDept ? ' *' : ''}
           </label>
           <select
             id={`dept-${event.id}-${submissionRound}`}
@@ -311,70 +311,23 @@ export function FinalSubmissionWizard({
           </div>
         )}
 
-        {extraSlots.map((slot) => {
-          const attached = extraFilesMap[slot.id] ?? null;
-          return (
-            <div
-              key={slot.id}
-              style={{
-                padding: '12px 14px',
-                borderRadius: '6px',
-                border: '1px solid var(--border)',
-                background: '#fafcfd',
-              }}
-            >
-              <label
-                className="field-label"
-                htmlFor={`extra-file-${event.id}-${submissionRound}-${slot.id}`}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  <Paperclip size={15} />
-                  <span>{slot.heading}</span>
-                  <span>{slot.required ? '*' : '(Optional)'}</span>
-                </span>
-              </label>
-              {slot.description && (
-                <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', marginBottom: '8px' }}>
-                  {slot.description}
-                </p>
-              )}
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <input
-                  id={`extra-file-${event.id}-${submissionRound}-${slot.id}`}
-                  className="input"
-                  type="file"
-                  style={{ flex: '1 1 220px' }}
-                  accept={buildAcceptAttribute(slot.accepted_extensions)}
-                  onChange={(e) =>
-                    handleExtraFileChange(
-                      slot.id,
-                      slot.accepted_extensions,
-                      slot.max_file_size_bytes,
-                      e,
-                    )
-                  }
-                  disabled={deadlinePassed || submitting}
-                />
-                {attached && !slot.required && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => {
-                      setExtraFilesMap((prev) => ({ ...prev, [slot.id]: null }));
-                      setValidationError(null);
-                    }}
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-              <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                Accepted formats: {slot.accepted_extensions.join(', ')} • Max size:{' '}
-                {formatBytes(slot.max_file_size_bytes)}
-              </div>
-            </div>
-          );
-        })}
+        {extraSlots.map((slot) => (
+          <ExtraUploadSlotInput
+            key={slot.id}
+            inputId={`extra-file-${event.id}-${submissionRound}-${slot.id}`}
+            slot={slot}
+            file={extraFilesMap[slot.id] ?? null}
+            disabled={deadlinePassed || submitting}
+            onFileChange={(file) =>
+              handleExtraFileChange(
+                slot.id,
+                slot.accepted_extensions,
+                slot.max_file_size_bytes,
+                file,
+              )
+            }
+          />
+        ))}
 
         <label
           style={{

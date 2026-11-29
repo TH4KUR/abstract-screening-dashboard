@@ -49,3 +49,6 @@ verify_jwt = true
 [functions.sync-external-delegates]
 verify_jwt = true
 
+[functions.upload-extra-file]
+verify_jwt = true
+

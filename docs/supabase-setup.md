@@ -4,8 +4,8 @@
 
 ## 1. Primary Supabase Project & Schema Setup
 1. Create a Supabase project (PostgreSQL + Auth + Edge Functions).
-2. Run all **13 SQL migrations** in numeric order via Supabase CLI (`npx supabase db push --remote`) or **SQL Editor**:
-   - `supabase/migrations/0001_initial_schema.sql` through `supabase/migrations/0013_file_types_and_extra_upload.sql`
+2. Run all **14 SQL migrations** in numeric order via Supabase CLI (`npx supabase db push --remote`) or **SQL Editor**:
+   - `supabase/migrations/0001_initial_schema.sql` through `supabase/migrations/0014_multi_extra_uploads_and_judge_visibility.sql`
    - Optional baseline node placeholders: `supabase/seed.sql`
 
 ## 2. Google OAuth Configuration (Authentication)
@@ -29,7 +29,7 @@ npx supabase secrets set \
 
 npx supabase functions deploy --use-api
 ```
-All 9 Edge Functions (`verify-access`, `import-participants`, `sync-external-delegates`, `submit-abstract`, `submit-debate-video`, `update-finalists`, `reopen-submission`, `storage-admin`, `extract-chronicles`) have `verify_jwt = true` in `supabase/config.toml`.
+All 10 Edge Functions (`verify-access`, `import-participants`, `sync-external-delegates`, `submit-abstract`, `submit-debate-video`, `upload-extra-file`, `update-finalists`, `reopen-submission`, `storage-admin`, `extract-chronicles`) have `verify_jwt = true` in `supabase/config.toml`.
 
 ## 4. Frontend Deployment (Vercel / Netlify / Cloudflare Pages)
 - Build command: `npm run build`

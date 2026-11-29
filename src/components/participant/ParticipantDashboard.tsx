@@ -193,6 +193,7 @@ export function ParticipantDashboard() {
                       submission={prelimSub}
                       isShortlistPublished={prelimShortlistPublished}
                       onOpenViewer={openSubmissionViewer}
+                      onUploaded={loadData}
                     />
                   ) : (
                     <FinalSubmissionWizard
@@ -254,6 +255,7 @@ export function ParticipantDashboard() {
                           submission={finalsSub}
                           isShortlistPublished={false}
                           onOpenViewer={openSubmissionViewer}
+                          onUploaded={loadData}
                         />
                       ) : (
                         <FinalSubmissionWizard

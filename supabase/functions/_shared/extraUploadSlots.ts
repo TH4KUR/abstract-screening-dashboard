@@ -75,7 +75,9 @@ export function resolveServerExtraUploadSlots(
 export async function extractAndValidateExtraUploads(
   formData: FormData | null,
   event: Record<string, unknown>,
+  options: { enforceRequired?: boolean } = {},
 ): Promise<ValidatedExtraUploadItem[]> {
+  const enforceRequired = options.enforceRequired !== false;
   const slots = resolveServerExtraUploadSlots(event);
   const fileBySlotKey = new Map<string, File>();
 
@@ -135,7 +137,7 @@ export async function extractAndValidateExtraUploads(
   for (const slot of slots) {
     const file = fileBySlotKey.get(slot.id);
     if (!file) {
-      if (slot.required) {
+      if (enforceRequired && slot.required) {
         throw new HttpError(
           `"${slot.heading}" file upload is required for this event.`,
           400,

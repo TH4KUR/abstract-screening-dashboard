@@ -141,6 +141,25 @@ export async function submitDebateVideo(params: {
   });
 }
 
+export async function uploadLateExtraFiles(params: {
+  submissionId: string;
+  extraFiles: ExtraFileUploadInput[];
+}): Promise<{ uploaded_count: number; uploaded_headings: string[] }> {
+  if (isLocalSandboxActive()) return localSandbox.uploadLateExtraFiles(params);
+  if (params.extraFiles.length === 0) {
+    throw new Error('Select at least one additional file to upload.');
+  }
+  const formData = new FormData();
+  formData.append('submission_id', params.submissionId);
+  appendExtraFilesToFormData(formData, null, params.extraFiles);
+
+  return await invokeEdgeFunction<{
+    success: boolean;
+    uploaded_count: number;
+    uploaded_headings: string[];
+  }>('upload-extra-file', formData);
+}
+
 export async function reopenFinalSubmission(submissionId: string, reason: string): Promise<void> {
   if (isLocalSandboxActive()) {
     localSandbox.reopenFinalSubmission(submissionId, reason.trim());
