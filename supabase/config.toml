@@ -52,3 +52,6 @@ verify_jwt = true
 [functions.upload-extra-file]
 verify_jwt = true
 
+[functions.submit-video-file]
+verify_jwt = true
+

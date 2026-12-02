@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Eye, Lock, Upload } from 'lucide-react';
 import { FINAL_SUBMISSION_CONFIRMATION_MSG, toParticipantFacingStatus } from '../../config/constants';
-import { resolveEventExtraUploadSlots } from '../../config/fileTypes';
+import { isVideoSubmissionType, resolveEventExtraUploadSlots } from '../../config/fileTypes';
 import { useNetworkStatus } from '../../hooks/useNetworkStatus';
 import { ParticipantSubmissionView, uploadLateExtraFiles } from '../../services/submissionService';
 import { EventRecord, ExtraUploadSlotConfig } from '../../types/domain';
@@ -177,7 +177,13 @@ export function SubmissionReceiptCard({
           onClick={() => onOpenViewer(submission, 'primary')}
         >
           <Eye size={15} />
-          View Submitted Abstract (Read-Only)
+          {isVideoSubmissionType(
+            submission.submission_round === 'finals'
+              ? event.finals_submission_type
+              : event.submission_type,
+          )
+            ? 'View Submitted Video (Read-Only)'
+            : 'View Submitted Abstract (Read-Only)'}
         </button>
         {extraFiles.map((ef) => (
           <button

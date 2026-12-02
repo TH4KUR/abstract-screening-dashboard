@@ -1011,11 +1011,13 @@ export const localSandbox = {
       requires_department: payload.requires_department ?? true,
       accepted_extensions: payload.accepted_extensions ?? ['.doc', '.docx'],
       max_file_size_bytes: payload.max_file_size_bytes ?? 5 * 1024 * 1024,
+      video_max_file_size_bytes: payload.video_max_file_size_bytes ?? 100 * 1024 * 1024,
       submission_deadline: payload.submission_deadline ?? new Date(Date.now() + 86400000).toISOString(),
       finals_submission_open: payload.finals_submission_open ?? false,
       finals_submission_type: payload.finals_submission_type ?? 'document',
       finals_accepted_extensions: payload.finals_accepted_extensions ?? ['.doc', '.docx'],
       finals_max_file_size_bytes: payload.finals_max_file_size_bytes ?? 5 * 1024 * 1024,
+      finals_video_max_file_size_bytes: payload.finals_video_max_file_size_bytes ?? 100 * 1024 * 1024,
       finals_deadline: payload.finals_deadline ?? null,
       extra_upload_enabled: payload.extra_upload_enabled ?? false,
       extra_upload_required: payload.extra_upload_required ?? false,
@@ -1496,6 +1498,80 @@ export const localSandbox = {
     };
     state.submissions.push(record);
     return { submission: record as unknown as ParticipantSubmissionView };
+  },
+
+  submitDirectVideoFile(params: {
+    eventId: string;
+    submissionRound: SubmissionRound;
+    abstractTitle: string;
+    department?: string | null;
+    file: File;
+    extraFiles?: ExtraFileUploadInput[];
+    acknowledged?: boolean;
+    onProgress?: (pct: number) => void;
+  }): { submission: ParticipantSubmissionView; blind_code: string } {
+    const profile = getCurrentProfile()!;
+    const ev = state.events.find((e) => e.id === params.eventId);
+    const canonicalDepartment = params.department ? normalizeDepartment(params.department) : null;
+    if (ev?.requires_department !== false && !canonicalDepartment) {
+      throw new Error('Please select a canonical medical college / hospital department.');
+    }
+    const maxBytes =
+      params.submissionRound === 'finals'
+        ? (ev?.finals_video_max_file_size_bytes ?? 100 * 1024 * 1024)
+        : (ev?.video_max_file_size_bytes ?? 100 * 1024 * 1024);
+    if (params.file.size > maxBytes) {
+      throw new Error(`Video exceeds the maximum allowed size (${Math.round(maxBytes / (1024 * 1024))} MB).`);
+    }
+    const slots = resolveEventExtraUploadSlots(ev);
+    const bySlot = new Map((params.extraFiles ?? []).map((entry) => [entry.slotKey, entry.file]));
+    for (const slot of slots) {
+      if (slot.required && !bySlot.has(slot.id)) {
+        throw new Error(`"${slot.heading}" file upload is required for this event.`);
+      }
+    }
+    const builtExtraFiles = slots
+      .filter((slot) => bySlot.has(slot.id))
+      .map((slot) => {
+        const f = bySlot.get(slot.id)!;
+        return {
+          slot_key: slot.id,
+          heading: slot.heading,
+          drive_file_id: `1LocalDemoVideoFileExtra_${slot.id}`,
+          drive_folder_id: `1DemoLocalFolder_${slot.heading.replace(/\s+/g, '_')}`,
+          drive_preview_url: 'about:blank',
+          original_filename: f.name,
+          file_size_bytes: f.size,
+        };
+      });
+    params.onProgress?.(50);
+    params.onProgress?.(100);
+    const code = Math.random().toString(36).substring(2, 7).toUpperCase().padEnd(5, 'X');
+    const id = `sub-${Date.now()}`;
+    const record: SandboxState['submissions'][number] = {
+      id,
+      event_id: params.eventId,
+      participant_id: profile.id,
+      submission_round: params.submissionRound,
+      title: params.abstractTitle.trim(),
+      department: canonicalDepartment,
+      blind_code: code,
+      status: 'final',
+      submission_version: 1,
+      is_locked: true,
+      drive_file_id: `1DemoVideoFile_${id}`,
+      drive_folder_id: '1DemoLocalVideoFolder',
+      drive_url: 'https://drive.google.com/file/d/1DemoVideoFile/view',
+      submitted_at: new Date().toISOString(),
+      reopen_reason: null,
+      original_filename: params.file.name,
+      file_size_bytes: params.file.size,
+      structured_status: 'not_applicable',
+      structured_content: null,
+      extra_files: builtExtraFiles,
+    };
+    state.submissions.push(record);
+    return { submission: record as unknown as ParticipantSubmissionView, blind_code: code };
   },
 
   uploadLateExtraFiles(params: {

@@ -283,8 +283,14 @@ export function ParticipantImport() {
         name: eventName.trim(),
         slug: slug || `event-${Date.now()}`,
         submission_type: quickEventType,
-        accepted_extensions: quickEventType === 'document' ? ['.doc', '.docx'] : [],
+        accepted_extensions:
+          quickEventType === 'document'
+            ? ['.doc', '.docx']
+            : quickEventType === 'video_file'
+              ? ['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v']
+              : [],
         max_file_size_bytes: 5 * 1024 * 1024,
+        video_max_file_size_bytes: 100 * 1024 * 1024,
         submission_deadline: new Date(Date.now() + 14 * 86_400_000).toISOString(),
         status: 'active',
         round_mode: 'single_round',
@@ -567,6 +573,7 @@ export function ParticipantImport() {
                     >
                       <option value="document">Document (.doc/.docx)</option>
                       <option value="video_link">Google Drive Video</option>
+                      <option value="video_file">Video File Upload</option>
                     </select>
                   </label>
                 </div>

@@ -10,10 +10,14 @@ import { triggerChroniclesEventBackfill } from '../../services/evaluationService
 import {
   ALL_EXTENDED_FILE_EXTENSIONS,
   DEFAULT_DOCUMENT_EXTENSIONS,
+  DEFAULT_VIDEO_EXTENSIONS,
   FILE_TYPE_OPTIONS,
+  FileTypeOption,
   isOptionChecked,
   resolveEventExtraUploadSlots,
   toggleFileTypeOption,
+  VIDEO_FILE_TYPE_OPTIONS,
+  VIDEO_MAX_SIZE_PRESETS_MB,
 } from '../../config/fileTypes';
 import {
   CriterionType,
@@ -32,10 +36,12 @@ function FileFormatCheckboxes({
   label,
   selectedExtensions,
   onChange,
+  options = FILE_TYPE_OPTIONS,
 }: {
   label: string;
   selectedExtensions: string[];
   onChange: (next: string[]) => void;
+  options?: FileTypeOption[];
 }) {
   return (
     <div style={{ marginTop: '12px' }}>
@@ -52,7 +58,7 @@ function FileFormatCheckboxes({
           fontSize: '12.5px',
         }}
       >
-        {FILE_TYPE_OPTIONS.map((opt) => {
+        {options.map((opt) => {
           const checked = isOptionChecked(selectedExtensions, opt);
           return (
             <label
@@ -62,7 +68,7 @@ function FileFormatCheckboxes({
               <input
                 type="checkbox"
                 checked={checked}
-                onChange={(e) => onChange(toggleFileTypeOption(selectedExtensions, opt, e.target.checked))}
+                onChange={(e) => onChange(toggleFileTypeOption(selectedExtensions, opt, e.target.checked, options))}
               />
               <span>{opt.label}</span>
             </label>
@@ -120,9 +126,11 @@ export function EventManager() {
   const [requiresTitle, setRequiresTitle] = useState(true);
   const [requiresDepartment, setRequiresDepartment] = useState(true);
   const [maxMb, setMaxMb] = useState(5);
+  const [videoMaxMb, setVideoMaxMb] = useState(100);
   const [acceptedExtensions, setAcceptedExtensions] = useState<string[]>(DEFAULT_DOCUMENT_EXTENSIONS);
   const [deadline, setDeadline] = useState('');
   const [finalsSubmissionType, setFinalsSubmissionType] = useState<SubmissionType>('document');
+  const [finalsVideoMaxMb, setFinalsVideoMaxMb] = useState(100);
   const [finalsAcceptedExtensions, setFinalsAcceptedExtensions] = useState<string[]>(
     DEFAULT_DOCUMENT_EXTENSIONS,
   );
@@ -185,15 +193,28 @@ export function EventManager() {
     setRequiresTitle(ev.requires_abstract_title);
     setRequiresDepartment(ev.requires_department !== false);
     setMaxMb(Math.round((ev.max_file_size_bytes / (1024 * 1024)) * 100) / 100);
+    setVideoMaxMb(
+      Math.round(((ev.video_max_file_size_bytes ?? 100 * 1024 * 1024) / (1024 * 1024)) * 100) / 100,
+    );
     setAcceptedExtensions(
-      ev.accepted_extensions?.length ? ev.accepted_extensions : DEFAULT_DOCUMENT_EXTENSIONS,
+      ev.accepted_extensions?.length
+        ? ev.accepted_extensions
+        : ev.submission_type === 'video_file'
+          ? DEFAULT_VIDEO_EXTENSIONS
+          : DEFAULT_DOCUMENT_EXTENSIONS,
     );
     setDeadline(ev.submission_deadline.slice(0, 16));
     setFinalsSubmissionType(ev.finals_submission_type);
+    setFinalsVideoMaxMb(
+      Math.round(((ev.finals_video_max_file_size_bytes ?? 100 * 1024 * 1024) / (1024 * 1024)) * 100) /
+        100,
+    );
     setFinalsAcceptedExtensions(
       ev.finals_accepted_extensions?.length
         ? ev.finals_accepted_extensions
-        : DEFAULT_DOCUMENT_EXTENSIONS,
+        : ev.finals_submission_type === 'video_file'
+          ? DEFAULT_VIDEO_EXTENSIONS
+          : DEFAULT_DOCUMENT_EXTENSIONS,
     );
     setFinalsDeadline(ev.finals_deadline ? ev.finals_deadline.slice(0, 16) : '');
     setFinalsOpen(ev.finals_submission_open);
@@ -215,9 +236,11 @@ export function EventManager() {
     setRequiresTitle(true);
     setRequiresDepartment(true);
     setMaxMb(5);
+    setVideoMaxMb(100);
     setAcceptedExtensions(DEFAULT_DOCUMENT_EXTENSIONS);
     setDeadline('');
     setFinalsSubmissionType('document');
+    setFinalsVideoMaxMb(100);
     setFinalsAcceptedExtensions(DEFAULT_DOCUMENT_EXTENSIONS);
     setFinalsDeadline('');
     setFinalsOpen(false);
@@ -341,12 +364,14 @@ export function EventManager() {
         expose_in_chronicles: exposeInChronicles,
         requires_abstract_title: requiresTitle,
         requires_department: requiresDepartment,
-        accepted_extensions: submissionType === 'document' ? acceptedExtensions : [],
+        accepted_extensions: submissionType === 'video_link' ? [] : acceptedExtensions,
         max_file_size_bytes: Math.round(maxMb * 1024 * 1024),
+        video_max_file_size_bytes: Math.round(videoMaxMb * 1024 * 1024),
         submission_deadline: new Date(deadline).toISOString(),
         finals_submission_type: finalsSubmissionType,
         finals_accepted_extensions:
-          finalsSubmissionType === 'document' ? finalsAcceptedExtensions : [],
+          finalsSubmissionType === 'video_link' ? [] : finalsAcceptedExtensions,
+        finals_video_max_file_size_bytes: Math.round(finalsVideoMaxMb * 1024 * 1024),
         finals_deadline: finalsDeadline ? new Date(finalsDeadline).toISOString() : null,
         finals_submission_open: finalsOpen,
         extra_upload_slots: normalizedExtraSlots,
@@ -558,10 +583,19 @@ export function EventManager() {
             <select
               className="select"
               value={submissionType}
-              onChange={(e) => setSubmissionType(e.target.value as SubmissionType)}
+              onChange={(e) => {
+                const next = e.target.value as SubmissionType;
+                setSubmissionType(next);
+                if (next === 'video_file') {
+                  setAcceptedExtensions(DEFAULT_VIDEO_EXTENSIONS);
+                } else if (next === 'document' && submissionType !== 'document') {
+                  setAcceptedExtensions(DEFAULT_DOCUMENT_EXTENSIONS);
+                }
+              }}
             >
               <option value="document">File Upload (DOC/DOCX, PPT/PPTX, PDF, Image)</option>
               <option value="video_link">Google Drive Video Link (Debate)</option>
+              <option value="video_file">Video File Upload (MP4, MOV, WebM, MKV, AVI, M4V)</option>
             </select>
           </div>
           <div>
@@ -577,18 +611,36 @@ export function EventManager() {
               </option>
             </select>
           </div>
-          <div>
-            <label className="field-label">Max File Size (MB)</label>
-            <input
-              type="number"
-              min={1}
-              max={50}
-              step="0.5"
-              className="input"
-              value={maxMb}
-              onChange={(e) => setMaxMb(Number(e.target.value))}
-            />
-          </div>
+          {submissionType === 'document' && (
+            <div>
+              <label className="field-label">Max File Size (MB)</label>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                step="0.5"
+                className="input"
+                value={maxMb}
+                onChange={(e) => setMaxMb(Number(e.target.value))}
+              />
+            </div>
+          )}
+          {submissionType === 'video_file' && (
+            <div>
+              <label className="field-label">Max Video File Size (Prelims / Main)</label>
+              <select
+                className="select"
+                value={videoMaxMb}
+                onChange={(e) => setVideoMaxMb(Number(e.target.value))}
+              >
+                {VIDEO_MAX_SIZE_PRESETS_MB.map((mb) => (
+                  <option key={mb} value={mb}>
+                    {mb} MB
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className="field-label">Prelims / Main Deadline *</label>
             <input
@@ -620,12 +672,37 @@ export function EventManager() {
                 <select
                   className="select"
                   value={finalsSubmissionType}
-                  onChange={(e) => setFinalsSubmissionType(e.target.value as SubmissionType)}
+                  onChange={(e) => {
+                    const next = e.target.value as SubmissionType;
+                    setFinalsSubmissionType(next);
+                    if (next === 'video_file') {
+                      setFinalsAcceptedExtensions(DEFAULT_VIDEO_EXTENSIONS);
+                    } else if (next === 'document' && finalsSubmissionType !== 'document') {
+                      setFinalsAcceptedExtensions(DEFAULT_DOCUMENT_EXTENSIONS);
+                    }
+                  }}
                 >
                   <option value="document">File Upload (DOC/DOCX, PPT/PPTX, PDF, Image)</option>
                   <option value="video_link">Google Drive Video Link</option>
+                  <option value="video_file">Video File Upload (MP4, MOV, WebM, MKV, AVI, M4V)</option>
                 </select>
               </div>
+              {finalsSubmissionType === 'video_file' && (
+                <div>
+                  <label className="field-label">Max Video File Size (Finals)</label>
+                  <select
+                    className="select"
+                    value={finalsVideoMaxMb}
+                    onChange={(e) => setFinalsVideoMaxMb(Number(e.target.value))}
+                  >
+                    {VIDEO_MAX_SIZE_PRESETS_MB.map((mb) => (
+                      <option key={mb} value={mb}>
+                        {mb} MB
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div>
                 <label className="field-label">Finals Deadline</label>
                 <input
@@ -647,11 +724,29 @@ export function EventManager() {
           />
         )}
 
+        {submissionType === 'video_file' && (
+          <FileFormatCheckboxes
+            label="Accepted Video Formats (Prelims / Main Round) *"
+            selectedExtensions={acceptedExtensions}
+            onChange={setAcceptedExtensions}
+            options={VIDEO_FILE_TYPE_OPTIONS}
+          />
+        )}
+
         {roundMode === 'prelims_and_finals' && finalsSubmissionType === 'document' && (
           <FileFormatCheckboxes
             label="Accepted File Formats (Finals Round) *"
             selectedExtensions={finalsAcceptedExtensions}
             onChange={setFinalsAcceptedExtensions}
+          />
+        )}
+
+        {roundMode === 'prelims_and_finals' && finalsSubmissionType === 'video_file' && (
+          <FileFormatCheckboxes
+            label="Accepted Video Formats (Finals Round) *"
+            selectedExtensions={finalsAcceptedExtensions}
+            onChange={setFinalsAcceptedExtensions}
+            options={VIDEO_FILE_TYPE_OPTIONS}
           />
         )}
 

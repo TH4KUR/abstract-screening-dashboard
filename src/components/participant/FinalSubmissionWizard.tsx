@@ -4,14 +4,22 @@ import {
   FINAL_SUBMISSION_ACK_TEXT,
   FINAL_SUBMISSION_WARNING,
 } from '../../config/constants';
-import { buildAcceptAttribute, resolveEventExtraUploadSlots } from '../../config/fileTypes';
+import {
+  buildAcceptAttribute,
+  DEFAULT_VIDEO_EXTENSIONS,
+  resolveEventExtraUploadSlots,
+} from '../../config/fileTypes';
 import {
   CANONICAL_DEPARTMENTS,
   DEPARTMENT_CATEGORIES,
   normalizeDepartment,
 } from '../../config/departments';
 import { useNetworkStatus } from '../../hooks/useNetworkStatus';
-import { submitDebateVideo, submitFinalAbstract } from '../../services/submissionService';
+import {
+  submitDebateVideo,
+  submitDirectVideoFile,
+  submitFinalAbstract,
+} from '../../services/submissionService';
 import { EventRecord, SubmissionRound } from '../../types/domain';
 import { parseDriveFileIdClient } from '../../utils/driveUrl';
 import { formatBytes, validateDocumentFileClient } from '../../utils/fileValidation';
@@ -36,8 +44,21 @@ export function FinalSubmissionWizard({
   const online = useNetworkStatus();
   const isFinals = submissionRound === 'finals';
   const subType = isFinals ? event.finals_submission_type : event.submission_type;
-  const acceptedExts = isFinals ? event.finals_accepted_extensions : event.accepted_extensions;
-  const maxBytes = isFinals ? event.finals_max_file_size_bytes : event.max_file_size_bytes;
+  const rawAcceptedExts = isFinals ? event.finals_accepted_extensions : event.accepted_extensions;
+  const acceptedExts =
+    rawAcceptedExts.length > 0
+      ? rawAcceptedExts
+      : subType === 'video_file'
+        ? DEFAULT_VIDEO_EXTENSIONS
+        : [];
+  const maxBytes =
+    subType === 'video_file'
+      ? isFinals
+        ? (event.finals_video_max_file_size_bytes ?? 100 * 1024 * 1024)
+        : (event.video_max_file_size_bytes ?? 100 * 1024 * 1024)
+      : isFinals
+        ? event.finals_max_file_size_bytes
+        : event.max_file_size_bytes;
   const deadline = isFinals ? event.finals_deadline : event.submission_deadline;
   const requiresDept = event.requires_department !== false;
 
@@ -52,6 +73,7 @@ export function FinalSubmissionWizard({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadProgressPct, setUploadProgressPct] = useState<number | null>(null);
 
   const extraSlots = resolveEventExtraUploadSlots(event);
 
@@ -91,6 +113,10 @@ export function FinalSubmissionWizard({
     subType === 'document' &&
     selectedFile !== null &&
     validateDocumentFileClient(selectedFile, acceptedExts, maxBytes).valid;
+  const isVideoFileValid =
+    subType === 'video_file' &&
+    selectedFile !== null &&
+    validateDocumentFileClient(selectedFile, acceptedExts, maxBytes).valid;
   const isVideoValid = subType === 'video_link' && parseDriveFileIdClient(driveUrl) !== null;
   const isExtraValid = extraSlots.every((slot) => {
     const attached = extraFilesMap[slot.id] ?? null;
@@ -105,7 +131,11 @@ export function FinalSubmissionWizard({
     !deadlinePassed &&
     isTitleValid &&
     isDepartmentValid &&
-    (subType === 'document' ? isDocValid : isVideoValid) &&
+    (subType === 'document'
+      ? isDocValid
+      : subType === 'video_file'
+        ? isVideoFileValid
+        : isVideoValid) &&
     isExtraValid &&
     acknowledged &&
     !submitting;
@@ -133,6 +163,19 @@ export function FinalSubmissionWizard({
           extraFiles: extraFilesPayload,
           acknowledged,
         });
+      } else if (subType === 'video_file') {
+        if (!selectedFile) return;
+        setUploadProgressPct(0);
+        await submitDirectVideoFile({
+          eventId: event.id,
+          submissionRound,
+          abstractTitle,
+          department: canonicalDepartment,
+          file: selectedFile,
+          extraFiles: extraFilesPayload,
+          acknowledged,
+          onProgress: (pct) => setUploadProgressPct(pct),
+        });
       } else {
         await submitDebateVideo({
           eventId: event.id,
@@ -151,6 +194,7 @@ export function FinalSubmissionWizard({
       setValidationError(err instanceof Error ? err.message : 'Submission failed');
     } finally {
       setSubmitting(false);
+      setUploadProgressPct(null);
     }
   };
 
@@ -177,9 +221,13 @@ export function FinalSubmissionWizard({
       >
         <div>
           <strong>Submission Type:</strong>{' '}
-          {subType === 'document' ? `Document (${acceptedExts.join(', ')})` : 'Google Drive Video Link'}
+          {subType === 'document'
+            ? `Document (${acceptedExts.join(', ')})`
+            : subType === 'video_file'
+              ? `Video File Upload (${acceptedExts.join(', ')})`
+              : 'Google Drive Video Link'}
         </div>
-        {subType === 'document' && (
+        {(subType === 'document' || subType === 'video_file') && (
           <div>
             <strong>Max File Size:</strong> {formatBytes(maxBytes)}
           </div>
@@ -284,6 +332,51 @@ export function FinalSubmissionWizard({
               document body.
             </div>
           </div>
+        ) : subType === 'video_file' ? (
+          <div>
+            <label className="field-label" htmlFor={`video-file-${event.id}-${submissionRound}`}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <Video size={15} /> Upload Video File ({acceptedExts.join(', ')}) *
+              </span>
+            </label>
+            <input
+              id={`video-file-${event.id}-${submissionRound}`}
+              className="input"
+              type="file"
+              accept={buildAcceptAttribute(acceptedExts)}
+              onChange={handleFileChange}
+              disabled={deadlinePassed || submitting}
+            />
+            <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
+              Accepted formats: {acceptedExts.join(', ')} • Max size: {formatBytes(maxBytes)}. Your
+              video is uploaded directly to the event Drive folder with blinded access.
+            </div>
+            {submitting && uploadProgressPct !== null && (
+              <div style={{ marginTop: '8px' }}>
+                <div
+                  style={{
+                    height: '8px',
+                    width: '100%',
+                    borderRadius: '999px',
+                    background: '#e2e8f0',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      height: '100%',
+                      width: `${uploadProgressPct}%`,
+                      background: 'var(--primary)',
+                      transition: 'width 150ms ease',
+                    }}
+                  />
+                </div>
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                  Uploading video: {uploadProgressPct}%
+                </div>
+              </div>
+            )}
+          </div>
         ) : (
           <div>
             <label className="field-label" htmlFor={`drive-${event.id}-${submissionRound}`}>
@@ -366,10 +459,14 @@ export function FinalSubmissionWizard({
         >
           <CheckCircle2 size={16} />
           {submitting
-            ? 'Uploading & Locking Submission...'
+            ? uploadProgressPct !== null
+              ? `Uploading Video (${uploadProgressPct}%)...`
+              : 'Uploading & Locking Submission...'
             : subType === 'document'
               ? 'Submit Final Abstract'
-              : 'Verify & Submit Final Video'}
+              : subType === 'video_file'
+                ? 'Upload & Submit Final Video'
+                : 'Verify & Submit Final Video'}
         </button>
       </div>
 

@@ -404,5 +404,78 @@ export class GoogleDriveClient {
       usageInDrive: Number(q.usageInDrive ?? 0),
     };
   }
+
+  async createResumableUploadSession(
+    parentFolderId: string,
+    filename: string,
+    mimeType: string,
+    originHeader?: string | null,
+  ): Promise<string> {
+    const safeParentId = assertSafeDriveId(parentFolderId, 'parent folder ID');
+    const token = await this.getAccessToken();
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+      'X-Upload-Content-Type': mimeType,
+    };
+    if (originHeader && originHeader.trim()) {
+      headers.Origin = originHeader.trim();
+    }
+
+    const resp = await fetch(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,webViewLink',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: filename,
+          mimeType,
+          parents: [safeParentId],
+        }),
+      },
+    );
+
+    if (!resp.ok) {
+      console.error('[drive] createResumableUploadSession failed:', resp.status, await resp.text());
+      throw new Error(`Failed to initialize Drive resumable upload (${resp.status})`);
+    }
+
+    const location = resp.headers.get('location');
+    if (!location) {
+      throw new Error('Google Drive resumable upload did not return an upload session URL');
+    }
+    return location;
+  }
+
+  async getFileMetadata(fileId: string): Promise<{
+    id: string;
+    name: string;
+    mimeType: string;
+    size: number;
+    parents: string[];
+    trashed: boolean;
+  }> {
+    const safeId = assertSafeDriveId(fileId, 'file ID');
+    const token = await this.getAccessToken();
+    const resp = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${safeId}?fields=id,name,mimeType,size,parents,trashed&supportsAllDrives=true`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+
+    if (!resp.ok) {
+      console.error('[drive] getFileMetadata failed:', resp.status, await resp.text());
+      throw new Error(`Failed to verify uploaded Drive file (${resp.status})`);
+    }
+
+    const json = await resp.json();
+    return {
+      id: String(json.id ?? safeId),
+      name: String(json.name ?? ''),
+      mimeType: String(json.mimeType ?? ''),
+      size: Number(json.size ?? 0),
+      parents: Array.isArray(json.parents) ? json.parents.map(String) : [],
+      trashed: Boolean(json.trashed),
+    };
+  }
 }
 

@@ -1,5 +1,5 @@
 export type EventRoundMode = 'single_round' | 'prelims_and_finals';
-export type SubmissionType = 'document' | 'video_link';
+export type SubmissionType = 'document' | 'video_link' | 'video_file';
 export type PreviewMode = 'drive_preview' | 'structured_copy';
 export type EventStatus = 'draft' | 'active' | 'closed' | 'archived';
 export type SubmissionRound = 'prelims' | 'finals';
@@ -68,6 +68,8 @@ export interface EventRecord {
   finals_accepted_extensions: string[];
   finals_max_file_size_bytes: number;
   finals_deadline: string | null;
+  video_max_file_size_bytes?: number;
+  finals_video_max_file_size_bytes?: number;
   extra_upload_enabled?: boolean;
   extra_upload_required?: boolean;
   extra_upload_heading?: string | null;

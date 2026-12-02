@@ -75,6 +75,59 @@ export const FILE_TYPE_OPTIONS: FileTypeOption[] = [
 
 export const DEFAULT_DOCUMENT_EXTENSIONS = ['.doc', '.docx'];
 
+export const VIDEO_FILE_TYPE_OPTIONS: FileTypeOption[] = [
+  {
+    id: 'mp4',
+    label: 'MP4 Video (.mp4)',
+    category: 'document',
+    extensions: ['.mp4'],
+    acceptTokens: ['.mp4', 'video/mp4'],
+  },
+  {
+    id: 'mov',
+    label: 'QuickTime Video (.mov)',
+    category: 'document',
+    extensions: ['.mov'],
+    acceptTokens: ['.mov', 'video/quicktime'],
+  },
+  {
+    id: 'webm',
+    label: 'WebM Video (.webm)',
+    category: 'document',
+    extensions: ['.webm'],
+    acceptTokens: ['.webm', 'video/webm'],
+  },
+  {
+    id: 'mkv',
+    label: 'Matroska Video (.mkv)',
+    category: 'document',
+    extensions: ['.mkv'],
+    acceptTokens: ['.mkv', 'video/x-matroska'],
+  },
+  {
+    id: 'avi',
+    label: 'AVI Video (.avi)',
+    category: 'document',
+    extensions: ['.avi'],
+    acceptTokens: ['.avi', 'video/x-msvideo'],
+  },
+  {
+    id: 'm4v',
+    label: 'M4V Video (.m4v)',
+    category: 'document',
+    extensions: ['.m4v'],
+    acceptTokens: ['.m4v', 'video/x-m4v'],
+  },
+];
+
+export const DEFAULT_VIDEO_EXTENSIONS = ['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v'];
+
+export const VIDEO_MAX_SIZE_PRESETS_MB = [25, 50, 100, 200, 500] as const;
+
+export function isVideoSubmissionType(type?: string | null): boolean {
+  return type === 'video_link' || type === 'video_file';
+}
+
 export const ALL_EXTENDED_FILE_EXTENSIONS = FILE_TYPE_OPTIONS.flatMap((o) => o.extensions);
 
 export function normalizeExtensions(extensions: string[] | null | undefined): string[] {
@@ -91,7 +144,7 @@ export function buildAcceptAttribute(extensions: string[] | null | undefined): s
   const normalized = normalizeExtensions(extensions);
   if (normalized.length === 0) return '';
   const tokens = new Set<string>(normalized);
-  for (const opt of FILE_TYPE_OPTIONS) {
+  for (const opt of [...FILE_TYPE_OPTIONS, ...VIDEO_FILE_TYPE_OPTIONS]) {
     if (opt.extensions.some((ext) => normalized.includes(ext))) {
       for (const tok of opt.acceptTokens) tokens.add(tok);
     }
@@ -111,14 +164,15 @@ export function toggleFileTypeOption(
   currentExtensions: string[] | null | undefined,
   option: FileTypeOption,
   checked: boolean,
+  catalog: FileTypeOption[] = FILE_TYPE_OPTIONS,
 ): string[] {
   const next = new Set(normalizeExtensions(currentExtensions));
   for (const ext of option.extensions) {
     if (checked) next.add(ext);
     else next.delete(ext);
   }
-  // Canonicalize ordering cleanly to FILE_TYPE_OPTIONS declaration order
-  return FILE_TYPE_OPTIONS.flatMap((opt) =>
+  // Canonicalize ordering cleanly to catalog declaration order
+  return catalog.flatMap((opt) =>
     opt.extensions.filter((ext) => next.has(ext)),
   );
 }

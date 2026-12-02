@@ -114,6 +114,53 @@ export class GoogleDriveStorageProvider implements StorageProvider {
     };
   }
 
+  async initResumableBlindUpload(params: {
+    eventSlug: string;
+    eventFolderName?: string;
+    submissionRound: string;
+    blindFilename: string;
+    mimeType: string;
+    originHeader?: string | null;
+  }): Promise<{ sessionUrl: string; bucketOrFolderId: string }> {
+    const eventFolderId = await this.resolveEventRoundFolder(
+      params.submissionRound,
+      params.eventFolderName ?? params.eventSlug,
+    );
+    const sessionUrl = await this.client.createResumableUploadSession(
+      eventFolderId,
+      params.blindFilename,
+      params.mimeType,
+      params.originHeader,
+    );
+    return {
+      sessionUrl,
+      bucketOrFolderId: eventFolderId,
+    };
+  }
+
+  async finalizeResumableBlindUpload(fileId: string): Promise<{
+    objectPathOrFileId: string;
+    mimeType: string;
+    sizeBytes: number;
+    parents: string[];
+    trashed: boolean;
+    previewUrl: string;
+  }> {
+    const meta = await this.client.getFileMetadata(fileId);
+    if (meta.trashed) {
+      throw new Error('Uploaded file is marked as trashed in Google Drive.');
+    }
+    await this.client.setAnyoneReaderPermission(meta.id);
+    return {
+      objectPathOrFileId: meta.id,
+      mimeType: meta.mimeType,
+      sizeBytes: meta.size,
+      parents: meta.parents,
+      trashed: meta.trashed,
+      previewUrl: `https://drive.google.com/file/d/${meta.id}/preview`,
+    };
+  }
+
   async convertLegacyDocToDocx(bytes: Uint8Array, tempName: string): Promise<Uint8Array> {
     return await this.client.convertLegacyDocToDocxBytes(this.rootFolderId, tempName, bytes);
   }

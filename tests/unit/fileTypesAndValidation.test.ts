@@ -131,5 +131,33 @@ describe('Server Magic-Byte Validation (fileMagic.ts)', () => {
       validateDocumentBytes(validPng, 'image.png', 'image/png', ['.pdf'], maxBytes),
     ).rejects.toThrow(/not accepted/i);
   });
+
+  it('accepts valid MP4, MOV, WebM, MKV, AVI, and M4V video signatures', async () => {
+    const videoAllowed = ['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v'];
+    const videoMaxBytes = 100 * 1024 * 1024;
+
+    const mp4Bytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+    const movBytes = new Uint8Array([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20]);
+    const webmBytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]);
+    const mkvBytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00]);
+    const aviBytes = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x41, 0x56, 0x49, 0x20,
+    ]);
+    const m4vBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x56, 0x20]);
+
+    expect((await validateDocumentBytes(mp4Bytes, 'clip.mp4', 'video/mp4', videoAllowed, videoMaxBytes)).extension).toBe('.mp4');
+    expect((await validateDocumentBytes(movBytes, 'clip.mov', 'video/quicktime', videoAllowed, videoMaxBytes)).extension).toBe('.mov');
+    expect((await validateDocumentBytes(webmBytes, 'clip.webm', 'video/webm', videoAllowed, videoMaxBytes)).extension).toBe('.webm');
+    expect((await validateDocumentBytes(mkvBytes, 'clip.mkv', 'video/x-matroska', videoAllowed, videoMaxBytes)).extension).toBe('.mkv');
+    expect((await validateDocumentBytes(aviBytes, 'clip.avi', 'video/x-msvideo', videoAllowed, videoMaxBytes)).extension).toBe('.avi');
+    expect((await validateDocumentBytes(m4vBytes, 'clip.m4v', 'video/x-m4v', videoAllowed, videoMaxBytes)).extension).toBe('.m4v');
+  });
+
+  it('rejects spoofed video signatures', async () => {
+    const fakeMp4 = new Uint8Array([0x74, 0x65, 0x78, 0x74, 0x66, 0x61, 0x6b, 0x65]);
+    await expect(
+      validateDocumentBytes(fakeMp4, 'fake.mp4', 'video/mp4', ['.mp4'], 100 * 1024 * 1024),
+    ).rejects.toThrow(/Invalid .mp4 file signature/i);
+  });
 });
 

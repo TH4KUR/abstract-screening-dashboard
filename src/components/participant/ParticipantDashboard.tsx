@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Award, Calendar, X } from 'lucide-react';
 import { toParticipantFacingStatus } from '../../config/constants';
+import { isVideoSubmissionType } from '../../config/fileTypes';
 import { useAuth } from '../../hooks/useAuth';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useDialogA11y } from '../../hooks/useDialogA11y';
@@ -329,10 +330,11 @@ export function ParticipantDashboard() {
                     (f) => f.is_current && f.file_slot === 'extra',
                   ) ?? [];
                 const viewingEv = eventMap.get(viewingSubmission.event_id);
-                const primaryIsVideo =
-                  (viewingSubmission.submission_round === 'finals'
+                const primaryIsVideo = isVideoSubmissionType(
+                  viewingSubmission.submission_round === 'finals'
                     ? viewingEv?.finals_submission_type
-                    : viewingEv?.submission_type) === 'video_link';
+                    : viewingEv?.submission_type,
+                );
                 const activeExtra = extraFiles.find(
                   (f) => (f.file_slot_key ?? f.id) === viewingSlot,
                 );

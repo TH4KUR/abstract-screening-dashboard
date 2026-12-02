@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookmarkCheck, ExternalLink, FolderOpen, PlayCircle } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
+import { isVideoSubmissionType } from '../../config/fileTypes';
 import { useAuth } from '../../hooks/useAuth';
 import { useEventContext } from '../../hooks/useEventContext';
 import { fetchActiveRubric } from '../../services/eventService';
@@ -661,7 +662,7 @@ export function ScreeningWorkspace() {
                         className={`btn btn-sm ${!activeExtra ? 'btn-primary' : ''}`}
                         onClick={() => setPreviewFileSlot('primary')}
                       >
-                        {currentItem.submission_type === 'video_link'
+                        {isVideoSubmissionType(currentItem.submission_type)
                           ? 'Primary Video'
                           : 'Primary Submission'}
                       </button>
@@ -700,7 +701,7 @@ export function ScreeningWorkspace() {
                       previewUrl={currentItem.drive_preview_url ?? currentItem.drive_url}
                       fileId={currentItem.drive_file_id}
                       title={currentItem.title}
-                      isVideo={currentItem.submission_type === 'video_link'}
+                      isVideo={isVideoSubmissionType(currentItem.submission_type)}
                     />
                   )}
                 </>

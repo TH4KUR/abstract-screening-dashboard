@@ -141,6 +141,131 @@ export async function submitDebateVideo(params: {
   });
 }
 
+function putBlobWithProgress(
+  uploadUrl: string,
+  file: File,
+  mimeType: string,
+  onProgress?: (pct: number) => void,
+): Promise<{ id: string }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', uploadUrl, true);
+    xhr.setRequestHeader('Content-Type', mimeType);
+
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && evt.total > 0) {
+        onProgress?.(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}') as { id?: string };
+          if (!parsed.id) {
+            reject(new Error('Google Drive upload completed without returning a file ID.'));
+            return;
+          }
+          onProgress?.(100);
+          resolve({ id: parsed.id });
+        } catch {
+          reject(new Error('Failed to parse Google Drive upload response.'));
+        }
+      } else {
+        reject(new Error(`Google Drive video upload failed (${xhr.status}).`));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error('Network error while uploading video directly to Google Drive.'));
+    xhr.onabort = () => reject(new Error('Video upload was cancelled.'));
+    xhr.send(file);
+  });
+}
+
+export async function submitDirectVideoFile(params: {
+  eventId: string;
+  submissionRound: SubmissionRound;
+  abstractTitle: string;
+  department: string | null;
+  file: File;
+  extraFiles?: ExtraFileUploadInput[];
+  acknowledged: boolean;
+  onProgress?: (pct: number) => void;
+}): Promise<{ submission: ParticipantSubmissionView; blind_code: string }> {
+  if (isLocalSandboxActive()) return localSandbox.submitDirectVideoFile(params);
+
+  const extraTotalBytes = (params.extraFiles ?? []).reduce((sum, e) => sum + e.file.size, 0);
+  const initRes = await invokeEdgeFunction<{
+    success: boolean;
+    submission_id: string;
+    blind_code: string;
+    upload_url: string;
+    folder_id: string;
+    node_id: string;
+    mime_type: string;
+  }>('submit-video-file', {
+    action: 'init',
+    event_id: params.eventId,
+    submission_round: params.submissionRound,
+    abstract_title: params.abstractTitle.trim(),
+    department: params.department,
+    acknowledged: params.acknowledged,
+    filename: params.file.name,
+    mime_type: params.file.type || 'video/mp4',
+    file_size_bytes: params.file.size,
+    extra_total_bytes: extraTotalBytes,
+  });
+
+  let uploadedDriveFileId: string | undefined;
+  try {
+    const driveRes = await putBlobWithProgress(
+      initRes.upload_url,
+      params.file,
+      initRes.mime_type,
+      params.onProgress,
+    );
+    uploadedDriveFileId = driveRes.id;
+
+    if (params.extraFiles && params.extraFiles.length > 0) {
+      const formData = new FormData();
+      formData.append('action', 'complete');
+      formData.append('submission_id', initRes.submission_id);
+      formData.append('drive_file_id', uploadedDriveFileId);
+      formData.append('node_id', initRes.node_id);
+      formData.append('folder_id', initRes.folder_id);
+      formData.append('original_filename', params.file.name);
+      appendExtraFilesToFormData(formData, null, params.extraFiles);
+
+      return await invokeEdgeFunction<{
+        success: boolean;
+        submission: ParticipantSubmissionView;
+        blind_code: string;
+      }>('submit-video-file', formData);
+    }
+
+    return await invokeEdgeFunction<{
+      success: boolean;
+      submission: ParticipantSubmissionView;
+      blind_code: string;
+    }>('submit-video-file', {
+      action: 'complete',
+      submission_id: initRes.submission_id,
+      drive_file_id: uploadedDriveFileId,
+      node_id: initRes.node_id,
+      folder_id: initRes.folder_id,
+      original_filename: params.file.name,
+    });
+  } catch (err) {
+    await invokeEdgeFunction('submit-video-file', {
+      action: 'abort',
+      submission_id: initRes.submission_id,
+      drive_file_id: uploadedDriveFileId,
+      node_id: initRes.node_id,
+    }).catch(() => undefined);
+    throw err;
+  }
+}
+
 export async function uploadLateExtraFiles(params: {
   submissionId: string;
   extraFiles: ExtraFileUploadInput[];

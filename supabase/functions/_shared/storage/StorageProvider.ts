@@ -50,6 +50,24 @@ export interface StorageProvider {
 
   deleteObject(objectPathOrFileId: string): Promise<void>;
 
+  initResumableBlindUpload?(params: {
+    eventSlug: string;
+    eventFolderName?: string;
+    submissionRound: string;
+    blindFilename: string;
+    mimeType: string;
+    originHeader?: string | null;
+  }): Promise<{ sessionUrl: string; bucketOrFolderId: string }>;
+
+  finalizeResumableBlindUpload?(fileId: string): Promise<{
+    objectPathOrFileId: string;
+    mimeType: string;
+    sizeBytes: number;
+    parents: string[];
+    trashed: boolean;
+    previewUrl: string;
+  }>;
+
   convertLegacyDocToDocx?(bytes: Uint8Array, tempName: string): Promise<Uint8Array>;
 
   checkHealthAndUsage(): Promise<{ healthy: boolean; reportedUsedBytes?: number; error?: string }>;

@@ -9,7 +9,13 @@ export type SupportedDocumentExtension =
   | '.jpg'
   | '.jpeg'
   | '.png'
-  | '.webp';
+  | '.webp'
+  | '.mp4'
+  | '.mov'
+  | '.webm'
+  | '.mkv'
+  | '.avi'
+  | '.m4v';
 
 export interface ValidatedDocumentInfo {
   extension: SupportedDocumentExtension;
@@ -23,7 +29,10 @@ const JPEG_HEADER = [0xff, 0xd8, 0xff];
 const PNG_HEADER = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const RIFF_HEADER = [0x52, 0x49, 0x46, 0x46];
 const WEBP_MARKER = [0x57, 0x45, 0x42, 0x50];
+const AVI_MARKER = [0x41, 0x56, 0x49, 0x20];
 const PDF_MARKER = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
+const FTYP_MARKER = [0x66, 0x74, 0x79, 0x70]; // ISO BMFF 'ftyp' at offset 4
+const EBML_HEADER = [0x1a, 0x45, 0xdf, 0xa3]; // Matroska / WebM EBML header
 
 const ALL_SUPPORTED_EXTENSIONS: SupportedDocumentExtension[] = [
   '.doc',
@@ -35,7 +44,54 @@ const ALL_SUPPORTED_EXTENSIONS: SupportedDocumentExtension[] = [
   '.jpeg',
   '.png',
   '.webp',
+  '.mp4',
+  '.mov',
+  '.webm',
+  '.mkv',
+  '.avi',
+  '.m4v',
 ];
+
+const VIDEO_CANONICAL_MIME: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.m4v': 'video/x-m4v',
+};
+
+export function resolveVideoUploadSpec(
+  originalFilename: string,
+  declaredMime: string,
+  acceptedExtensions: string[],
+): { extension: SupportedDocumentExtension; mimeType: string } {
+  const ext = resolveExtension(originalFilename);
+  if (!ext || !VIDEO_CANONICAL_MIME[ext]) {
+    throw new Error(
+      'Unsupported video extension. Supported Drive video formats: .mp4, .mov, .webm, .mkv, .avi, .m4v.',
+    );
+  }
+  const normalizedAccepted = acceptedExtensions.map((e) => {
+    const clean = e.toLowerCase().trim();
+    return clean.startsWith('.') ? clean : `.${clean}`;
+  });
+  if (!normalizedAccepted.includes(ext)) {
+    throw new Error(`Video format ${ext} is not accepted for this event.`);
+  }
+  const normalizedMime = declaredMime.toLowerCase().trim();
+  if (
+    normalizedMime &&
+    normalizedMime !== 'application/octet-stream' &&
+    !normalizedMime.startsWith('video/')
+  ) {
+    throw new Error(`Unexpected MIME type "${declaredMime}" for ${ext} video.`);
+  }
+  return {
+    extension: ext,
+    mimeType: VIDEO_CANONICAL_MIME[ext],
+  };
+}
 
 function matchesHeader(bytes: Uint8Array, expected: number[], offset = 0): boolean {
   if (bytes.length < offset + expected.length) return false;
@@ -215,6 +271,63 @@ export async function validateDocumentBytes(
       }
       assertAllowedMime(declaredMime, ['image/webp', 'application/octet-stream', ''], ext);
       canonicalMime = 'image/webp';
+      break;
+
+    case '.mp4':
+    case '.m4v':
+      if (!matchesHeader(bytes, FTYP_MARKER, 4)) {
+        throw new Error(`Invalid ${ext} file signature (expected ISO BMFF ftyp box).`);
+      }
+      assertAllowedMime(
+        declaredMime,
+        ['video/mp4', 'video/x-m4v', 'application/octet-stream', ''],
+        ext,
+      );
+      canonicalMime = VIDEO_CANONICAL_MIME[ext];
+      break;
+
+    case '.mov': {
+      const movBox =
+        matchesHeader(bytes, FTYP_MARKER, 4) ||
+        matchesHeader(bytes, [0x6d, 0x6f, 0x6f, 0x76], 4) || // moov
+        matchesHeader(bytes, [0x6d, 0x64, 0x61, 0x74], 4) || // mdat
+        matchesHeader(bytes, [0x77, 0x69, 0x64, 0x65], 4) || // wide
+        matchesHeader(bytes, [0x66, 0x72, 0x65, 0x65], 4); // free
+      if (!movBox) {
+        throw new Error('Invalid .mov file signature (expected QuickTime atom).');
+      }
+      assertAllowedMime(
+        declaredMime,
+        ['video/quicktime', 'video/mp4', 'application/octet-stream', ''],
+        ext,
+      );
+      canonicalMime = 'video/quicktime';
+      break;
+    }
+
+    case '.webm':
+    case '.mkv':
+      if (!matchesHeader(bytes, EBML_HEADER, 0)) {
+        throw new Error(`Invalid ${ext} file signature (expected EBML header).`);
+      }
+      assertAllowedMime(
+        declaredMime,
+        ['video/webm', 'video/x-matroska', 'application/octet-stream', ''],
+        ext,
+      );
+      canonicalMime = VIDEO_CANONICAL_MIME[ext];
+      break;
+
+    case '.avi':
+      if (!matchesHeader(bytes, RIFF_HEADER, 0) || !matchesHeader(bytes, AVI_MARKER, 8)) {
+        throw new Error('Invalid .avi file signature (expected RIFF AVI header).');
+      }
+      assertAllowedMime(
+        declaredMime,
+        ['video/x-msvideo', 'video/avi', 'video/msvideo', 'application/octet-stream', ''],
+        ext,
+      );
+      canonicalMime = 'video/x-msvideo';
       break;
   }
 
