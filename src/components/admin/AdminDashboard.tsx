@@ -1,9 +1,21 @@
-import { lazy, Suspense, useState } from 'react';
-import { BarChart3, CalendarRange, HardDrive, Pencil, Upload, Users } from 'lucide-react';
+import { lazy, Suspense } from 'react';
+import {
+  BarChart3,
+  CalendarRange,
+  FileCheck2,
+  HardDrive,
+  Pencil,
+  Upload,
+  Users,
+} from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 import { EventManager } from './EventManager';
 
 const ParticipantImport = lazy(() =>
   import('./ParticipantImport').then((m) => ({ default: m.ParticipantImport })),
+);
+const SubmissionManagement = lazy(() =>
+  import('./SubmissionManagement').then((m) => ({ default: m.SubmissionManagement })),
 );
 const RoleManager = lazy(() => import('./RoleManager').then((m) => ({ default: m.RoleManager })));
 const AdminScoreEditor = lazy(() =>
@@ -16,7 +28,24 @@ const AnalyticsDashboard = lazy(() =>
   import('./AnalyticsDashboard').then((m) => ({ default: m.AnalyticsDashboard })),
 );
 
-type AdminTab = 'events' | 'participants' | 'roles' | 'edit_scores' | 'storage' | 'analytics';
+export type AdminTab =
+  | 'events'
+  | 'participants'
+  | 'submissions'
+  | 'roles'
+  | 'edit_scores'
+  | 'storage'
+  | 'analytics';
+
+const VALID_ADMIN_TABS = new Set<AdminTab>([
+  'events',
+  'participants',
+  'submissions',
+  'roles',
+  'edit_scores',
+  'storage',
+  'analytics',
+]);
 
 function AdminTabSkeleton() {
   return (
@@ -29,11 +58,20 @@ function AdminTabSkeleton() {
 }
 
 export function AdminDashboard() {
-  const [tab, setTab] = useState<AdminTab>('events');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get('tab') as AdminTab | null;
+  const tab: AdminTab = rawTab && VALID_ADMIN_TABS.has(rawTab) ? rawTab : 'events';
+
+  const setTab = (nextTab: AdminTab) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', nextTab);
+    setSearchParams(next, { replace: true });
+  };
 
   const tabs: Array<{ id: AdminTab; label: string; icon: typeof CalendarRange }> = [
     { id: 'events', label: 'Events & Rubrics', icon: CalendarRange },
-    { id: 'participants', label: 'Import & Submissions', icon: Upload },
+    { id: 'participants', label: 'Delegates & Import', icon: Upload },
+    { id: 'submissions', label: 'Submissions', icon: FileCheck2 },
     { id: 'roles', label: 'Roles & Judges', icon: Users },
     { id: 'edit_scores', label: 'Edit Scores', icon: Pencil },
     { id: 'storage', label: 'Storage Nodes', icon: HardDrive },
@@ -63,8 +101,9 @@ export function AdminDashboard() {
       </div>
 
       <Suspense fallback={<AdminTabSkeleton />}>
-        {tab === 'events' && <EventManager />}
-        {tab === 'participants' && <ParticipantImport />}
+        {tab === 'events' && <EventManager onNavigateTab={setTab} />}
+        {tab === 'participants' && <ParticipantImport onNavigateTab={setTab} />}
+        {tab === 'submissions' && <SubmissionManagement onNavigateTab={setTab} />}
         {tab === 'roles' && <RoleManager />}
         {tab === 'edit_scores' && <AdminScoreEditor />}
         {tab === 'storage' && <StorageManagement />}

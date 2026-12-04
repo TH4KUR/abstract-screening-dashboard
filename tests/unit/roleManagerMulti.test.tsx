@@ -53,6 +53,9 @@ describe('Staff-Only RoleManager Dropdown Builder & Multi-Role Allocation', () =
     expect(screen.queryByText('Adithya Delegate')).toBeNull();
     expect(screen.queryByText(/Delegate:/i)).toBeNull();
 
+    // Open button-triggered Allocate Roles panel
+    fireEvent.click(screen.getByRole('button', { name: /Allocate Roles/i }));
+
     // Allocate a new member using Role + Event dropdowns and "+ Add More Role"
     fireEvent.change(screen.getByPlaceholderText('member@example.com'), {
       target: { value: 'multi.staff@kriti2027.local' },
@@ -99,11 +102,12 @@ describe('Staff-Only RoleManager Dropdown Builder & Multi-Role Allocation', () =
     const multiRow = screen.getByText('Dr. Multi Lead').closest('tr')!;
     expect(within(multiRow).getByText('Platform Admin')).toBeInTheDocument();
     expect(within(multiRow).getByText('Chronicles Team')).toBeInTheDocument();
-    expect(within(multiRow).getByText('KRITI 2027: judge')).toBeInTheDocument();
-    expect(within(multiRow).getByText('KRITI 2027: team head')).toBeInTheDocument();
-    expect(within(multiRow).getByText('Clinical Case Series 2027: judge')).toBeInTheDocument();
+    expect(within(multiRow).getByText('KRITI 2027 · Judge')).toBeInTheDocument();
+    expect(within(multiRow).getByText('KRITI 2027 · Team Head')).toBeInTheDocument();
+    expect(within(multiRow).getByText('Clinical Case Series 2027 · Judge')).toBeInTheDocument();
 
-    // Additive check: adding Medical Debate Judge to Dr. Reviewer Judge preserves KRITI Judge
+    // Re-open Allocate Roles for additive check: adding Medical Debate Judge to Dr. Reviewer Judge preserves KRITI Judge
+    fireEvent.click(screen.getByRole('button', { name: /Allocate Roles/i }));
     fireEvent.change(screen.getByPlaceholderText('member@example.com'), {
       target: { value: 'judge@kriti2027.local' },
     });
@@ -117,11 +121,11 @@ describe('Staff-Only RoleManager Dropdown Builder & Multi-Role Allocation', () =
       ).toBeInTheDocument();
     });
     const revRow = screen.getByText('Dr. Reviewer Judge').closest('tr')!;
-    expect(within(revRow).getByText('KRITI 2027: judge')).toBeInTheDocument();
-    expect(within(revRow).getByText('Medical Debate 2027: judge')).toBeInTheDocument();
+    expect(within(revRow).getByText('KRITI 2027 · Judge')).toBeInTheDocument();
+    expect(within(revRow).getByText('Medical Debate 2027 · Judge')).toBeInTheDocument();
 
-    // Edit via Allocate Roles modal also works cleanly
-    fireEvent.click(revRow.querySelector('button.btn-primary')!);
+    // Edit via Manage modal also works cleanly
+    fireEvent.click(within(revRow).getByRole('button', { name: /Manage/i }));
     const dialog = await screen.findByRole('dialog', {
       name: /Allocate roles for Dr\. Reviewer Judge/i,
     });
@@ -134,7 +138,7 @@ describe('Staff-Only RoleManager Dropdown Builder & Multi-Role Allocation', () =
       ).toBeInTheDocument();
     });
     const revRowAfter = screen.getByText('Dr. Reviewer Judge').closest('tr')!;
-    expect(within(revRowAfter).getByText('Medical Debate 2027: team head')).toBeInTheDocument();
+    expect(within(revRowAfter).getByText('Medical Debate 2027 · Team Head')).toBeInTheDocument();
   });
 
   it('prevents self-demotion from Platform Admin at both UI and sandbox service layers', async () => {
@@ -150,7 +154,7 @@ describe('Staff-Only RoleManager Dropdown Builder & Multi-Role Allocation', () =
     render(<RoleManager />);
     await screen.findByText('Dr. Admin Coordinator');
     const selfRow = screen.getByText('Dr. Admin Coordinator').closest('tr')!;
-    fireEvent.click(selfRow.querySelector('button.btn-primary')!);
+    fireEvent.click(within(selfRow).getByRole('button', { name: /Manage/i }));
 
     const modalAdminCheckbox = await screen.findByLabelText(
       /Platform Administrator \(Full Access across all events\)/i,

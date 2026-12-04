@@ -8,7 +8,8 @@ export interface ParticipantSubmissionView {
   submission_round: SubmissionRound;
   title: string;
   department: string | null;
-  blind_code: string | null;
+  /** Never fetched or shown to participants; kept optional only for legacy test fixtures. */
+  blind_code?: string | null;
   status: string;
   submission_version: number;
   is_locked: boolean;
@@ -40,7 +41,7 @@ export async function fetchMySubmissions(): Promise<ParticipantSubmissionView[]>
   const { data, error } = await supabase
     .from('submissions')
     .select(
-      'id, event_id, submission_round, title, department, blind_code, status, submission_version, is_locked, drive_file_id, drive_url, submitted_at, reopen_reason, submission_files(id, file_slot, file_slot_key, slot_heading, original_filename, file_size_bytes, drive_preview_url, uploaded_at, is_current)',
+      'id, event_id, submission_round, title, department, status, submission_version, is_locked, drive_file_id, drive_url, submitted_at, reopen_reason, submission_files(id, file_slot, file_slot_key, slot_heading, original_filename, file_size_bytes, drive_preview_url, uploaded_at, is_current)',
     )
     .order('created_at', { ascending: false });
 
@@ -79,7 +80,7 @@ export async function submitFinalAbstract(params: {
   extraFile?: File | null;
   extraFiles?: ExtraFileUploadInput[];
   acknowledged: boolean;
-}): Promise<{ submission: ParticipantSubmissionView; blind_code: string }> {
+}): Promise<{ submission: ParticipantSubmissionView }> {
   if (isLocalSandboxActive()) return localSandbox.submitFinalAbstract(params);
   const formData = new FormData();
   formData.append('event_id', params.eventId);
@@ -95,7 +96,6 @@ export async function submitFinalAbstract(params: {
   return await invokeEdgeFunction<{
     success: boolean;
     submission: ParticipantSubmissionView;
-    blind_code: string;
   }>('submit-abstract', formData);
 }
 
@@ -191,14 +191,13 @@ export async function submitDirectVideoFile(params: {
   extraFiles?: ExtraFileUploadInput[];
   acknowledged: boolean;
   onProgress?: (pct: number) => void;
-}): Promise<{ submission: ParticipantSubmissionView; blind_code: string }> {
+}): Promise<{ submission: ParticipantSubmissionView }> {
   if (isLocalSandboxActive()) return localSandbox.submitDirectVideoFile(params);
 
   const extraTotalBytes = (params.extraFiles ?? []).reduce((sum, e) => sum + e.file.size, 0);
   const initRes = await invokeEdgeFunction<{
     success: boolean;
     submission_id: string;
-    blind_code: string;
     upload_url: string;
     folder_id: string;
     node_id: string;
@@ -239,14 +238,12 @@ export async function submitDirectVideoFile(params: {
       return await invokeEdgeFunction<{
         success: boolean;
         submission: ParticipantSubmissionView;
-        blind_code: string;
       }>('submit-video-file', formData);
     }
 
     return await invokeEdgeFunction<{
       success: boolean;
       submission: ParticipantSubmissionView;
-      blind_code: string;
     }>('submit-video-file', {
       action: 'complete',
       submission_id: initRes.submission_id,

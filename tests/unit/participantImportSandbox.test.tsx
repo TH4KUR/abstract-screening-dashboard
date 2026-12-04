@@ -100,6 +100,9 @@ describe('Participant Import in Local Sandbox & UI Roster', () => {
       target: { value: 'all' },
     });
 
+    // Open button-triggered Import CSV / Excel panel
+    fireEvent.click(screen.getByRole('button', { name: /Import CSV \/ Excel/i }));
+
     const textarea = screen.getByPlaceholderText(/Delegate Name/i);
     fireEvent.change(textarea, {
       target: { value: 'azure, deekshith@admin.in , Clinical Case Series 2027' },

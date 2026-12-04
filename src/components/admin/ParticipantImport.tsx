@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Database, Download, Eye, PlusCircle, RefreshCw, Trash2, Upload, Users } from 'lucide-react';
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Database, Download, Eye, FileSpreadsheet, Pencil, PlusCircle, RefreshCw, Trash2, Upload, Users, X } from 'lucide-react';
+import {
+  CANONICAL_DEPARTMENTS,
+  DEPARTMENT_CATEGORIES,
+  normalizeDepartment,
+} from '../../config/departments';
 import { useAuth } from '../../hooks/useAuth';
+import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
+import { useDialogA11y } from '../../hooks/useDialogA11y';
 import { useEventContext } from '../../hooks/useEventContext';
 import { upsertEvent } from '../../services/eventService';
 import {
@@ -11,15 +19,13 @@ import {
   runParticipantImport,
   saveExternalDelegateSource,
   syncExternalDelegateSource,
+  updateDelegateDetails,
 } from '../../services/importExportService';
-import { fetchTeamHeadQueue } from '../../services/evaluationService';
-import { reopenFinalSubmission } from '../../services/submissionService';
 import { ExternalSourcePreviewResponse } from '../../types/api';
-import { ExternalDelegateSource, SubmissionType, TeamHeadSubmissionItem } from '../../types/domain';
+import { ExternalDelegateSource, SubmissionType } from '../../types/domain';
 import { downloadCsv } from '../../utils/exportCsv';
 import { parseDelegatePasteInput } from '../../utils/importParser';
 import { ConfirmModal } from '../common/ConfirmModal';
-import { StatusBadge } from '../common/StatusBadge';
 
 interface GroupedDelegateRow {
   profileKey: string;
@@ -34,16 +40,31 @@ interface GroupedDelegateRow {
     eventName: string;
     isFinalist: boolean;
     teamName?: string | null;
+    teamRole?: string | null;
     teamMembersCount?: number;
   }>;
 }
 
+interface DraftDelegateRegEdit {
+  active: boolean;
+  teamName: string;
+  teamRole: string;
+  isFinalist: boolean;
+}
+
 type FinalistRosterFilter = 'all' | 'finalist' | 'regular';
 
-export function ParticipantImport() {
-  const { revalidate } = useAuth();
-  const { events, selectedEvent, selectedRound, refreshEvents } = useEventContext();
+interface ParticipantImportProps {
+  onNavigateTab?: (tab: 'events' | 'submissions' | 'roles') => void;
+}
 
+export function ParticipantImport({ onNavigateTab }: ParticipantImportProps) {
+  const { revalidate } = useAuth();
+  const { events, refreshEvents } = useEventContext();
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [importPanelOpen, setImportPanelOpen] = useState(false);
+  const [externalPanelOpen, setExternalPanelOpen] = useState(false);
   const [rawText, setRawText] = useState('');
   const [mode, setMode] = useState<'append_update' | 'synchronise'>('append_update');
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -57,16 +78,11 @@ export function ParticipantImport() {
   const [rosterEventFilter, setRosterEventFilter] = useState<string>('all');
   const [rosterFinalistFilter, setRosterFinalistFilter] = useState<FinalistRosterFilter>('all');
   const [rosterSearch, setRosterSearch] = useState('');
-  const [submissions, setSubmissions] = useState<TeamHeadSubmissionItem[]>([]);
-  const [search, setSearch] = useState('');
-
-  // Reopen final submission modal state
-  const [reopenTarget, setReopenTarget] = useState<TeamHeadSubmissionItem | null>(null);
-  const [reopenReason, setReopenReason] = useState('');
 
   // External Supabase / same-DB delegate connector state
   const [externalSources, setExternalSources] = useState<ExternalDelegateSource[]>([]);
   const [secretReadiness, setSecretReadiness] = useState<Record<string, boolean>>({});
+  const [extFormOpen, setExtFormOpen] = useState(false);
   const [extEditingId, setExtEditingId] = useState<string | null>(null);
   const [extSourceName, setExtSourceName] = useState('');
   const [extMode, setExtMode] = useState<'same_db_table' | 'external_supabase'>('same_db_table');
@@ -94,6 +110,26 @@ export function ParticipantImport() {
   const [extMessage, setExtMessage] = useState<string | null>(null);
   const [extError, setExtError] = useState<string | null>(null);
 
+  // Edit Delegate Details modal state
+  const [editingDelegate, setEditingDelegate] = useState<GroupedDelegateRow | null>(null);
+  const [editFullName, setEditFullName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editCollege, setEditCollege] = useState('');
+  const [editDepartment, setEditDepartment] = useState('');
+  const [editRegsMap, setEditRegsMap] = useState<Record<string, DraftDelegateRegEdit>>({});
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const editModalRef = useRef<HTMLDivElement>(null);
+
+  useBodyScrollLock(Boolean(editingDelegate));
+  useDialogA11y({
+    open: Boolean(editingDelegate),
+    onClose: () => setEditingDelegate(null),
+    disabled: editSaving,
+    dialogRef: editModalRef,
+  });
+
   const parsed = useMemo(() => parseDelegatePasteInput(rawText, events), [rawText, events]);
 
   const loadExternalSources = useCallback(async () => {
@@ -108,16 +144,12 @@ export function ParticipantImport() {
 
   const loadRoster = useCallback(async () => {
     try {
-      const [regs, subs] = await Promise.all([
-        fetchEventRegistrationsWithProfiles(),
-        selectedEvent ? fetchTeamHeadQueue(selectedEvent.id, selectedRound) : Promise.resolve([]),
-      ]);
+      const regs = await fetchEventRegistrationsWithProfiles();
       setRegistrations(regs as Array<Record<string, unknown>>);
-      setSubmissions(subs);
     } catch {
       // ignore if empty
     }
-  }, [selectedEvent, selectedRound]);
+  }, []);
 
   useEffect(() => {
     loadRoster();
@@ -125,6 +157,7 @@ export function ParticipantImport() {
   }, [loadRoster, loadExternalSources]);
 
   const resetExternalForm = () => {
+    setExtFormOpen(false);
     setExtEditingId(null);
     setExtSourceName('');
     setExtMode('same_db_table');
@@ -194,6 +227,7 @@ export function ParticipantImport() {
   };
 
   const handleEditExternalSource = (src: ExternalDelegateSource) => {
+    setExtFormOpen(true);
     setExtEditingId(src.id);
     setExtSourceName(src.source_name);
     setExtMode(src.connection_mode);
@@ -311,6 +345,30 @@ export function ParticipantImport() {
     }
   };
 
+  const handleCsvFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const content = await file.text();
+      setRawText(content);
+      setError(null);
+      setSummary(`Loaded "${file.name}" into import preview.`);
+    } catch {
+      setError(`Could not read "${file.name}".`);
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleDownloadSampleCsv = () => {
+    const headers = ['Delegate Name', 'Email', 'Events', 'Phone', 'College', 'Department'];
+    const defaultEvName = events[0]?.name ?? 'KRITI 2027';
+    downloadCsv('delegate_import_template.csv', headers, [
+      ['Dr. Priya Sharma', 'priya.sharma@hospital.org', defaultEvName, '+919876543210', 'KMC Warangal', 'General Medicine'],
+      ['Dr. Arjun Rao', 'arjun.rao@hospital.org', defaultEvName, '', 'Osmania Medical College', 'General Surgery'],
+    ]);
+  };
+
   const handleConfirmImport = async () => {
     setBusy(true);
     setError(null);
@@ -334,23 +392,6 @@ export function ParticipantImport() {
     } catch (err) {
       setConfirmOpen(false);
       setError(err instanceof Error ? err.message : 'Import failed');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleReopenSubmit = async () => {
-    if (!reopenTarget || reopenReason.trim().length < 5) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await reopenFinalSubmission(reopenTarget.submission_id, reopenReason);
-      setReopenTarget(null);
-      setReopenReason('');
-      setSummary(`Submission ${reopenTarget.blind_code} reopened and logged in audit trail.`);
-      await loadRoster();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Reopen failed');
     } finally {
       setBusy(false);
     }
@@ -387,6 +428,7 @@ export function ParticipantImport() {
       const eventName = String(ev?.name ?? eventId);
       const isFinalist = Boolean(r.is_finalist);
       const teamName = typeof r.team_name === 'string' && r.team_name.trim() ? r.team_name.trim() : null;
+      const teamRole = typeof r.team_role === 'string' && r.team_role.trim() ? r.team_role.trim() : null;
       const teamMembersCount = Array.isArray(r.team_members) ? r.team_members.length : 0;
 
       const existing = byProfile.get(profileKey);
@@ -398,6 +440,7 @@ export function ParticipantImport() {
             eventName,
             isFinalist,
             teamName,
+            teamRole,
             teamMembersCount,
           });
         }
@@ -416,6 +459,7 @@ export function ParticipantImport() {
               eventName,
               isFinalist,
               teamName,
+              teamRole,
               teamMembersCount,
             },
           ],
@@ -456,266 +500,180 @@ export function ParticipantImport() {
     });
   }, [groupedDelegates, rosterEventFilter, rosterFinalistFilter, rosterSearch]);
 
-  const filteredSubs = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return submissions;
-    return submissions.filter(
-      (s) =>
-        s.participant_name.toLowerCase().includes(q) ||
-        s.participant_email.toLowerCase().includes(q) ||
-        (s.blind_code ?? '').toLowerCase().includes(q) ||
-        s.title.toLowerCase().includes(q),
-    );
-  }, [submissions, search]);
+  const openEditDelegateModal = (d: GroupedDelegateRow) => {
+    setEditingDelegate(d);
+    setEditFullName(d.fullName === '—' ? '' : d.fullName);
+    setEditEmail(d.email === '—' ? '' : d.email);
+    setEditPhone(d.phone);
+    setEditCollege(d.college);
+    setEditDepartment(normalizeDepartment(d.department) ?? d.department);
+    const regMap: Record<string, DraftDelegateRegEdit> = {};
+    for (const ev of events) {
+      const matched = d.events.find((item) => item.eventId === ev.id);
+      regMap[ev.id] = {
+        active: Boolean(matched),
+        teamName: matched?.teamName ?? '',
+        teamRole: matched?.teamRole ?? '',
+        isFinalist: Boolean(matched?.isFinalist),
+      };
+    }
+    setEditRegsMap(regMap);
+    setEditError(null);
+  };
+
+  const handleSaveDelegateDetails = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingDelegate) return;
+    setEditSaving(true);
+    setEditError(null);
+    setSummary(null);
+    try {
+      const registrationsPayload = events.map((ev) => {
+        const draft = editRegsMap[ev.id];
+        return {
+          eventId: ev.id,
+          active: Boolean(draft?.active),
+          teamName: draft?.teamName ?? '',
+          teamRole: draft?.teamRole ?? '',
+        };
+      });
+      await updateDelegateDetails({
+        profileId: editingDelegate.profileKey,
+        fullName: editFullName,
+        email: editEmail,
+        phone: editPhone,
+        college: editCollege,
+        department: editDepartment,
+        registrations: registrationsPayload,
+      });
+      setSummary(`Updated delegate details for ${editFullName.trim()} (${editEmail.trim().toLowerCase()}).`);
+      setEditingDelegate(null);
+      await loadRoster();
+      await revalidate();
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Failed updating delegate details');
+    } finally {
+      setEditSaving(false);
+    }
+  };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      <div className="card">
-        <div className="section-header">
-          <div>
-            <h2 style={{ fontSize: '17px' }}>Delegate Registration Import (Excel Paste / CSV)</h2>
-            <p style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 400 }}>
-              Paste rows directly from Excel (Tab-separated) or CSV with columns:{' '}
-              <code>Delegate Name</code>, <code>Email</code>, <code>Events</code> (event name or
-              slug, comma-separated inside quotes if multiple).
-            </p>
-          </div>
-          <button type="button" className="btn btn-sm" onClick={handleExportParticipants}>
-            <Download size={14} /> Export Participants CSV
-          </button>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      {summary && (
+        <div className="alert success" role="status" aria-live="polite" style={{ marginBottom: 0 }}>
+          {summary}
         </div>
-
-        {summary && (
-          <div className="alert success" role="status" aria-live="polite">
-            {summary}
-          </div>
-        )}
-        {error && (
-          <div className="alert error" role="alert">
-            {error}
-          </div>
-        )}
-
-        <textarea
-          aria-label="Delegate registration paste input (Excel or CSV)"
-          className="textarea"
-          rows={6}
-          placeholder={`Delegate Name\tEmail\tEvents\nPerson A\ta@example.com\tKRITI 2027, Debate`}
-          value={rawText}
-          onChange={(e) => setRawText(e.target.value)}
-        />
-
-        <div
-          style={{
-            display: 'flex',
-            gap: '14px',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            marginTop: '12px',
-          }}
-        >
-          <label style={{ fontSize: '13px', fontWeight: 600 }}>Import Mode:</label>
-          <select
-            className="select"
-            style={{ width: 'auto' }}
-            value={mode}
-            onChange={(e) => setMode(e.target.value as 'append_update' | 'synchronise')}
-          >
-            <option value="append_update">Append / Update (Preserve existing registrations)</option>
-            <option value="synchronise">
-              Synchronise (Add/Remove registrations for imported events)
-            </option>
-          </select>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={parsed.validRows.length === 0 || busy}
-            onClick={() => setConfirmOpen(true)}
-          >
-            <Upload size={15} /> Preview & Import ({parsed.validRows.length} Valid Rows)
-          </button>
+      )}
+      {error && (
+        <div className="alert error" role="alert" style={{ marginBottom: 0 }}>
+          {error}
         </div>
+      )}
 
-        {rawText.trim().length > 0 && (
-          <div style={{ marginTop: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div className="alert info" style={{ marginBottom: 0 }}>
-              Detected <strong>{parsed.format.toUpperCase()}</strong> • Header:{' '}
-              <strong>{parsed.headerDetected ? 'Yes' : 'No'}</strong> • Valid unique delegates:{' '}
-              <strong>{parsed.validRows.length}</strong> • Invalid rows:{' '}
-              <strong>{parsed.invalidRows.length}</strong> • Duplicate emails merged:{' '}
-              <strong>{parsed.duplicates.length}</strong>
-            </div>
-
-            {parsed.unknownEventNames.length > 0 && (
-              <div
-                style={{
-                  padding: '12px 14px',
-                  borderRadius: '8px',
-                  background: 'var(--warning-bg)',
-                  border: '1px solid var(--warning-border)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '10px',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                  <strong style={{ fontSize: '13px', color: 'var(--warning-text)' }}>
-                    Unidentified Events Found ({parsed.unknownEventNames.length}) — Create directly
-                    from here:
-                  </strong>
-                  <label style={{ fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    Default Type:
-                    <select
-                      className="select"
-                      style={{ width: 'auto', padding: '4px 8px', fontSize: '12px' }}
-                      value={quickEventType}
-                      onChange={(e) => setQuickEventType(e.target.value as SubmissionType)}
-                    >
-                      <option value="document">Document (.doc/.docx)</option>
-                      <option value="video_link">Google Drive Video</option>
-                      <option value="video_file">Video File Upload</option>
-                    </select>
-                  </label>
-                </div>
-                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                  {parsed.unknownEventNames.map((evName) => (
-                    <button
-                      key={evName}
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      disabled={creatingEventName !== null}
-                      onClick={() => handleQuickCreateEvent(evName)}
-                    >
-                      <PlusCircle size={13} />
-                      {creatingEventName === evName
-                        ? `Creating "${evName}"...`
-                        : `Create Event "${evName}"`}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {parsed.invalidRows.length > 0 && (
-              <div>
-                <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--error-text)', marginBottom: '6px' }}>
-                  Invalid Rows ({parsed.invalidRows.length})
-                </div>
-                <div className="table-wrap">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Row #</th>
-                        <th>Delegate Name</th>
-                        <th>Email</th>
-                        <th>Reason</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {parsed.invalidRows.map((inv) => (
-                        <tr key={inv.rowNumber}>
-                          <td>{inv.rowNumber}</td>
-                          <td>{inv.fullName || '—'}</td>
-                          <td>{inv.email || '—'}</td>
-                          <td style={{ color: 'var(--error-text)' }}>{inv.reason}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {parsed.validRows.length > 0 && (
-              <div>
-                <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--success-text)', marginBottom: '6px' }}>
-                  Valid Rows Ready to Import ({parsed.validRows.length})
-                </div>
-                <div className="table-wrap" style={{ maxHeight: '240px' }}>
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Delegate Name</th>
-                        <th>Email</th>
-                        <th>Matched Events</th>
-                        <th>College / Dept</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {parsed.validRows.slice(0, 50).map((vr) => (
-                        <tr key={vr.email}>
-                          <td>
-                            <strong>{vr.fullName}</strong>
-                          </td>
-                          <td>{vr.email}</td>
-                          <td>{vr.matchedEventNames.join(', ')}</td>
-                          <td style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                            {[vr.college, vr.department].filter(Boolean).join(' • ') || '—'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Grouped Registered Delegates Roster (1 row per unique delegate with event chips & filters) */}
+      {/* Primary View: Grouped Registered Delegates Roster with Action Toggles */}
       <div className="card">
-        <div className="section-header">
+        <div className="section-header" style={{ marginBottom: '12px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Users size={18} color="var(--primary)" />
             <h2 style={{ fontSize: '17px' }}>
               Registered Delegates ({filteredDelegates.length})
             </h2>
           </div>
+
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <select
-              aria-label="Filter Roster by Event"
-              className="select"
-              style={{ width: 'auto' }}
-              value={rosterEventFilter}
-              onChange={(e) => setRosterEventFilter(e.target.value)}
+            <button
+              type="button"
+              className={`btn btn-sm ${importPanelOpen ? '' : 'btn-primary'}`}
+              onClick={() => setImportPanelOpen((v) => !v)}
             >
-              <option value="all">All Events</option>
-              {events.map((ev) => (
-                <option key={ev.id} value={ev.id}>
-                  {ev.name}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Filter Roster by Finalist Status"
-              className="select"
-              style={{ width: 'auto' }}
-              value={rosterFinalistFilter}
-              onChange={(e) => setRosterFinalistFilter(e.target.value as FinalistRosterFilter)}
+              {importPanelOpen ? (
+                <>
+                  <X size={14} aria-hidden="true" /> Close Import
+                </>
+              ) : (
+                <>
+                  <Upload size={14} aria-hidden="true" /> Import CSV / Excel
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${externalPanelOpen ? 'btn-primary' : ''}`}
+              onClick={() => setExternalPanelOpen((v) => !v)}
             >
-              <option value="all">All Delegates</option>
-              <option value="finalist">Shortlisted Finalists</option>
-              <option value="regular">Non-Finalist Delegates</option>
-            </select>
-            <input
-              aria-label="Search registered delegates"
-              className="input"
-              style={{ width: 'min(100%, 230px)', flex: '1 1 min(100%, 190px)' }}
-              placeholder="Search name, email, event..."
-              value={rosterSearch}
-              onChange={(e) => setRosterSearch(e.target.value)}
-            />
+              <Database size={14} aria-hidden="true" />{' '}
+              {externalPanelOpen
+                ? 'Close External Connectors'
+                : `External DB Connectors (${externalSources.length})`}
+            </button>
+            <button type="button" className="btn btn-sm" onClick={handleExportParticipants}>
+              <Download size={14} aria-hidden="true" /> Export CSV
+            </button>
+            {onNavigateTab && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onNavigateTab('submissions')}
+              >
+                Manage Submissions →
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="table-wrap" style={{ maxHeight: '360px' }}>
+        {/* Roster Filters Toolbar */}
+        <div
+          style={{
+            display: 'flex',
+            gap: '8px',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            marginBottom: '12px',
+          }}
+        >
+          <select
+            aria-label="Filter Roster by Event"
+            className="select"
+            style={{ width: 'auto' }}
+            value={rosterEventFilter}
+            onChange={(e) => setRosterEventFilter(e.target.value)}
+          >
+            <option value="all">All Events</option>
+            {events.map((ev) => (
+              <option key={ev.id} value={ev.id}>
+                {ev.name}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Filter Roster by Finalist Status"
+            className="select"
+            style={{ width: 'auto' }}
+            value={rosterFinalistFilter}
+            onChange={(e) => setRosterFinalistFilter(e.target.value as FinalistRosterFilter)}
+          >
+            <option value="all">All Delegates</option>
+            <option value="finalist">Shortlisted Finalists</option>
+            <option value="regular">Non-Finalist Delegates</option>
+          </select>
+          <input
+            aria-label="Search registered delegates"
+            className="input"
+            style={{ width: 'min(100%, 260px)', flex: '1 1 min(100%, 190px)' }}
+            placeholder="Search name, email, event..."
+            value={rosterSearch}
+            onChange={(e) => setRosterSearch(e.target.value)}
+          />
+        </div>
+
+        <div className="table-wrap" style={{ maxHeight: '380px' }}>
           <table className="data-table">
             <thead>
               <tr>
                 <th>Delegate</th>
                 <th>Registered Events</th>
-                <th>Events Count</th>
+                <th>Count</th>
+                <th className="col-actions">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -728,24 +686,27 @@ export function ParticipantImport() {
                   <tr key={d.profileKey}>
                     <td>
                       <div style={{ fontWeight: 600 }}>{d.fullName}</div>
-                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{d.email}</div>
-                      {(d.college || d.department) && (
+                      <div className="member-email">{d.email}</div>
+                      {(d.college || d.department || d.phone) && (
                         <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                          {[d.college, d.department].filter(Boolean).join(' • ')}
+                          {[d.college, d.department, d.phone].filter(Boolean).join(' • ')}
                         </div>
                       )}
                     </td>
                     <td>
-                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
                         {visibleEvents.map((ev) => (
                           <span
                             key={ev.registrationId}
-                            className={`status-badge ${ev.isFinalist ? 'completed' : 'info'}`}
+                            className={`rbac-chip ${ev.isFinalist ? 'chronicles' : 'judge'}`}
                           >
-                            {ev.eventName}: {ev.isFinalist ? 'Finalist' : 'Active'}
-                            {ev.teamName
-                              ? ` • Team ${ev.teamName}${ev.teamMembersCount ? ` (${ev.teamMembersCount})` : ''}`
-                              : ''}
+                            <span className="rbac-chip-dot" aria-hidden="true" />
+                            <span>
+                              {ev.eventName} · {ev.isFinalist ? 'Finalist' : 'Active'}
+                              {ev.teamName
+                                ? ` · Team ${ev.teamName}${ev.teamMembersCount ? ` (${ev.teamMembersCount})` : ''}`
+                                : ''}
+                            </span>
                           </span>
                         ))}
                       </div>
@@ -755,12 +716,22 @@ export function ParticipantImport() {
                         {d.events.length} Event{d.events.length === 1 ? '' : 's'}
                       </span>
                     </td>
+                    <td className="col-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        aria-label={`Edit delegate ${d.email}`}
+                        onClick={() => openEditDelegateModal(d)}
+                      >
+                        <Pencil size={13} aria-hidden="true" /> Edit
+                      </button>
+                    </td>
                   </tr>
                 );
               })}
               {filteredDelegates.length === 0 && (
                 <tr>
-                  <td colSpan={3} style={{ textAlign: 'center', padding: '18px' }}>
+                  <td colSpan={4} style={{ textAlign: 'center', padding: '18px' }}>
                     No registered delegates match this filter yet.
                   </td>
                 </tr>
@@ -770,20 +741,251 @@ export function ParticipantImport() {
         </div>
       </div>
 
-      {/* Connect Existing Supabase Delegate Table */}
-      <div className="card">
-        <div className="section-header">
-          <div>
-            <h2 style={{ fontSize: '17px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Database size={18} /> Connect Existing Supabase Delegate Table
-            </h2>
-            <p style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 400 }}>
-              Sync delegate records directly from another table in this Supabase project or from an
-              external Supabase project (credentials stay in Supabase Edge Function secrets, never
-              stored in the database).
-            </p>
+      {/* Expandable Delegate Registration Import Card */}
+      {importPanelOpen && (
+        <div className="card">
+          <div className="section-header">
+            <div>
+              <h2 style={{ fontSize: '17px' }}>Delegate Registration Import (Excel Paste / CSV)</h2>
+              <p style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 400 }}>
+                Upload a CSV/TSV file or paste rows directly from Excel with columns:{' '}
+                <code>Delegate Name</code>, <code>Email</code>, <code>Events</code> (event name or
+                slug, comma-separated inside quotes if multiple).
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values"
+                style={{ display: 'none' }}
+                onChange={handleCsvFileUpload}
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <FileSpreadsheet size={14} aria-hidden="true" /> Upload CSV / TSV
+              </button>
+              <button type="button" className="btn btn-sm" onClick={handleDownloadSampleCsv}>
+                <Download size={14} aria-hidden="true" /> Sample Template
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setImportPanelOpen(false)}
+              >
+                <X size={14} aria-hidden="true" /> Close
+              </button>
+            </div>
           </div>
+
+          <textarea
+            aria-label="Delegate registration paste input (Excel or CSV)"
+            className="textarea"
+            rows={6}
+            placeholder={`Delegate Name\tEmail\tEvents\nPerson A\ta@example.com\tKRITI 2027, Debate`}
+            value={rawText}
+            onChange={(e) => setRawText(e.target.value)}
+          />
+
+          <div
+            style={{
+              display: 'flex',
+              gap: '14px',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              marginTop: '12px',
+            }}
+          >
+            <label style={{ fontSize: '13px', fontWeight: 600 }}>Import Mode:</label>
+            <select
+              className="select"
+              style={{ width: 'auto' }}
+              value={mode}
+              onChange={(e) => setMode(e.target.value as 'append_update' | 'synchronise')}
+            >
+              <option value="append_update">Append / Update (Preserve existing registrations)</option>
+              <option value="synchronise">
+                Synchronise (Add/Remove registrations for imported events)
+              </option>
+            </select>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={parsed.validRows.length === 0 || busy}
+              onClick={() => setConfirmOpen(true)}
+            >
+              <Upload size={15} /> Preview &amp; Import ({parsed.validRows.length} Valid Rows)
+            </button>
+          </div>
+
+          {rawText.trim().length > 0 && (
+            <div style={{ marginTop: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div className="alert info" style={{ marginBottom: 0 }}>
+                Detected <strong>{parsed.format.toUpperCase()}</strong> • Header:{' '}
+                <strong>{parsed.headerDetected ? 'Yes' : 'No'}</strong> • Valid unique delegates:{' '}
+                <strong>{parsed.validRows.length}</strong> • Invalid rows:{' '}
+                <strong>{parsed.invalidRows.length}</strong> • Duplicate emails merged:{' '}
+                <strong>{parsed.duplicates.length}</strong>
+              </div>
+
+              {parsed.unknownEventNames.length > 0 && (
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '8px',
+                    background: 'var(--warning-bg)',
+                    border: '1px solid var(--warning-border)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <strong style={{ fontSize: '13px', color: 'var(--warning-text)' }}>
+                      Unidentified Events Found ({parsed.unknownEventNames.length}) — Create directly
+                      from here:
+                    </strong>
+                    <label style={{ fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      Default Type:
+                      <select
+                        className="select"
+                        style={{ width: 'auto', padding: '4px 8px', fontSize: '12px' }}
+                        value={quickEventType}
+                        onChange={(e) => setQuickEventType(e.target.value as SubmissionType)}
+                      >
+                        <option value="document">Document (.doc/.docx)</option>
+                        <option value="video_link">Google Drive Video</option>
+                        <option value="video_file">Video File Upload</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    {parsed.unknownEventNames.map((evName) => (
+                      <button
+                        key={evName}
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={creatingEventName !== null}
+                        onClick={() => handleQuickCreateEvent(evName)}
+                      >
+                        <PlusCircle size={13} />
+                        {creatingEventName === evName
+                          ? `Creating "${evName}"...`
+                          : `Create Event "${evName}"`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {parsed.invalidRows.length > 0 && (
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--error-text)', marginBottom: '6px' }}>
+                    Invalid Rows ({parsed.invalidRows.length})
+                  </div>
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Row #</th>
+                          <th>Delegate Name</th>
+                          <th>Email</th>
+                          <th>Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {parsed.invalidRows.map((inv) => (
+                          <tr key={inv.rowNumber}>
+                            <td>{inv.rowNumber}</td>
+                            <td>{inv.fullName || '—'}</td>
+                            <td>{inv.email || '—'}</td>
+                            <td style={{ color: 'var(--error-text)' }}>{inv.reason}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {parsed.validRows.length > 0 && (
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--success-text)', marginBottom: '6px' }}>
+                    Valid Rows Ready to Import ({parsed.validRows.length})
+                  </div>
+                  <div className="table-wrap" style={{ maxHeight: '240px' }}>
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Delegate Name</th>
+                          <th>Email</th>
+                          <th>Matched Events</th>
+                          <th>College / Dept</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {parsed.validRows.slice(0, 50).map((vr) => (
+                          <tr key={vr.email}>
+                            <td>
+                              <strong>{vr.fullName}</strong>
+                            </td>
+                            <td>{vr.email}</td>
+                            <td>{vr.matchedEventNames.join(', ')}</td>
+                            <td style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                              {[vr.college, vr.department].filter(Boolean).join(' • ') || '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
+      )}
+
+      {/* Expandable Connect Existing Supabase Delegate Table Card */}
+      {externalPanelOpen && (
+        <div className="card">
+          <div className="section-header">
+            <div>
+              <h2 style={{ fontSize: '17px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Database size={18} /> Connect Existing Supabase Delegate Table
+              </h2>
+              <p style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 400 }}>
+                Sync delegate records directly from another table in this Supabase project or from an
+                external Supabase project (credentials stay in Supabase Edge Function secrets, never
+                stored in the database).
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  if (extFormOpen) {
+                    resetExternalForm();
+                  } else {
+                    setExtFormOpen(true);
+                  }
+                }}
+              >
+                {extFormOpen ? 'Hide Mapping Form' : '+ Configure New Source'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setExternalPanelOpen(false)}
+              >
+                <X size={14} aria-hidden="true" /> Close
+              </button>
+            </div>
+          </div>
 
         {extMessage && (
           <div className="alert success" role="status" aria-live="polite">
@@ -796,23 +998,33 @@ export function ParticipantImport() {
           </div>
         )}
 
-        <div className="form-grid" style={{ marginBottom: '14px' }}>
-          <div>
-            <label className="field-label" htmlFor="ext-source-name">
-              Source Name *
-            </label>
-            <input
-              id="ext-source-name"
-              className="input"
-              placeholder="e.g. Kriti Website Registrations"
-              value={extSourceName}
-              onChange={(e) => setExtSourceName(e.target.value)}
-            />
-          </div>
+        {extFormOpen && (
+          <div
+            style={{
+              padding: '14px',
+              borderRadius: '8px',
+              background: 'var(--surface-subtle)',
+              border: '1px solid var(--border)',
+              marginBottom: '16px',
+            }}
+          >
+            <div className="form-grid" style={{ marginBottom: '14px' }}>
+              <div>
+                <label className="field-label" htmlFor="ext-source-name">
+                  Source Name *
+                </label>
+                <input
+                  id="ext-source-name"
+                  className="input"
+                  placeholder="e.g. Kriti Website Registrations"
+                  value={extSourceName}
+                  onChange={(e) => setExtSourceName(e.target.value)}
+                />
+              </div>
 
-          <div>
-            <label className="field-label" htmlFor="ext-connection-mode">
-              Connection Mode
+              <div>
+                <label className="field-label" htmlFor="ext-connection-mode">
+                  Connection Mode
             </label>
             <select
               id="ext-connection-mode"
@@ -1068,7 +1280,7 @@ export function ParticipantImport() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '16px' }}>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <button
             type="button"
             className="btn btn-primary"
@@ -1078,12 +1290,12 @@ export function ParticipantImport() {
             <Database size={14} />{' '}
             {extEditingId ? 'Update Source Configuration' : 'Save Source Configuration'}
           </button>
-          {extEditingId && (
-            <button type="button" className="btn" disabled={extBusy} onClick={resetExternalForm}>
-              Cancel Edit
-            </button>
-          )}
+          <button type="button" className="btn" disabled={extBusy} onClick={resetExternalForm}>
+            Cancel
+          </button>
         </div>
+          </div>
+        )}
 
         <h3 style={{ fontSize: '14px', fontWeight: 700, marginBottom: '10px' }}>
           Saved Delegate Table Connectors ({externalSources.length})
@@ -1247,85 +1459,6 @@ export function ParticipantImport() {
             </div>
           </div>
         )}
-      </div>
-
-      {/* Submissions & Audited Administrative Reopening */}
-      {selectedEvent && (
-        <div className="card">
-          <div className="section-header">
-            <h2 style={{ fontSize: '17px' }}>
-              Submissions & Audited Reopening — {selectedEvent.name} ({selectedRound})
-            </h2>
-            <input
-              aria-label="Search submissions by delegate, blind code, or title"
-              className="input"
-              style={{ width: 'min(100%, 280px)' }}
-              placeholder="Search delegate, blind code, title..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Blind Code</th>
-                  <th>Delegate</th>
-                  <th>Abstract Title</th>
-                  <th>Version</th>
-                  <th>Status</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredSubs.map((s) => (
-                  <tr key={s.submission_id}>
-                    <td>
-                      <code>{s.blind_code}</code>
-                    </td>
-                    <td>
-                      <strong>{s.participant_name}</strong>
-                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                        {s.participant_email}
-                      </div>
-                      {s.team_name && (
-                        <div style={{ fontSize: '11px', color: 'var(--primary)', fontWeight: 600 }}>
-                          Team: {s.team_name}
-                          {s.team_members && s.team_members.length > 0
-                            ? ` (${s.team_members.map((m) => m.full_name).filter(Boolean).join(', ')})`
-                            : ''}
-                        </div>
-                      )}
-                    </td>
-                    <td>{s.title}</td>
-                    <td>v{s.submission_version}</td>
-                    <td>
-                      <StatusBadge status={s.status} />
-                    </td>
-                    <td>
-                      {s.is_locked && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-warning"
-                          onClick={() => setReopenTarget(s)}
-                        >
-                          <RefreshCw size={13} /> Reopen Submission
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-                {filteredSubs.length === 0 && (
-                  <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: '18px' }}>
-                      No submissions found for this event round.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
         </div>
       )}
 
@@ -1340,28 +1473,266 @@ export function ParticipantImport() {
         onConfirm={handleConfirmImport}
       />
 
-      <ConfirmModal
-        open={reopenTarget !== null}
-        title="Reopen Final Submission (Audited)"
-        description={`Reopening submission ${reopenTarget?.blind_code} for ${reopenTarget?.participant_name} unlocks a new submission version while preserving all previous file versions and audit logs.`}
-        confirmLabel="Confirm Reopen"
-        variant="warning"
-        busy={busy}
-        onCancel={() => {
-          setReopenTarget(null);
-          setReopenReason('');
-        }}
-        onConfirm={handleReopenSubmit}
-      >
-        <label className="field-label">Mandatory Administrative Reason *</label>
-        <textarea
-          className="textarea"
-          rows={3}
-          placeholder="Explain why this final submission is being reopened..."
-          value={reopenReason}
-          onChange={(e) => setReopenReason(e.target.value)}
-        />
-      </ConfirmModal>
+      {editingDelegate &&
+        createPortal(
+          <div
+            className="modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-delegate-modal-title"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !editSaving) setEditingDelegate(null);
+            }}
+          >
+            <div
+              className="modal-card"
+              ref={editModalRef}
+              tabIndex={-1}
+              style={{ maxWidth: 'min(100%, 660px)' }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '10px',
+                  borderBottom: '1px solid var(--border)',
+                  paddingBottom: '10px',
+                  marginBottom: '14px',
+                }}
+              >
+                <div>
+                  <h3 id="edit-delegate-modal-title" style={{ fontSize: '17px' }}>
+                    Edit Delegate Details — {editingDelegate.fullName}
+                  </h3>
+                  <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                    Update profile metadata, canonical department, event enrollments, and team info.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  aria-label="Close edit delegate modal"
+                  disabled={editSaving}
+                  onClick={() => setEditingDelegate(null)}
+                >
+                  <X size={15} aria-hidden="true" />
+                </button>
+              </div>
+
+              {editError && (
+                <div className="alert error" role="alert">
+                  {editError}
+                </div>
+              )}
+
+              <form
+                onSubmit={handleSaveDelegateDetails}
+                style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
+              >
+                <div className="form-grid">
+                  <div>
+                    <label className="field-label" htmlFor="edit-delegate-name">
+                      Full Name *
+                    </label>
+                    <input
+                      id="edit-delegate-name"
+                      className="input"
+                      required
+                      value={editFullName}
+                      onChange={(e) => setEditFullName(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="edit-delegate-email">
+                      Google Email *
+                    </label>
+                    <input
+                      id="edit-delegate-email"
+                      type="email"
+                      className="input"
+                      required
+                      value={editEmail}
+                      onChange={(e) => setEditEmail(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="edit-delegate-phone">
+                      Phone
+                    </label>
+                    <input
+                      id="edit-delegate-phone"
+                      className="input"
+                      placeholder="+91..."
+                      value={editPhone}
+                      onChange={(e) => setEditPhone(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="edit-delegate-college">
+                      College / Institution
+                    </label>
+                    <input
+                      id="edit-delegate-college"
+                      className="input"
+                      value={editCollege}
+                      onChange={(e) => setEditCollege(e.target.value)}
+                    />
+                  </div>
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <label className="field-label" htmlFor="edit-delegate-dept">
+                      Department
+                    </label>
+                    <select
+                      id="edit-delegate-dept"
+                      className="select"
+                      value={editDepartment}
+                      onChange={(e) => setEditDepartment(e.target.value)}
+                    >
+                      <option value="">-- Unassigned --</option>
+                      {editDepartment &&
+                        !CANONICAL_DEPARTMENTS.some((d) => d.canonical === editDepartment) && (
+                          <option value={editDepartment}>{editDepartment} (Custom)</option>
+                        )}
+                      {DEPARTMENT_CATEGORIES.map((category) => (
+                        <optgroup key={category} label={category}>
+                          {CANONICAL_DEPARTMENTS.filter((d) => d.category === category).map((d) => (
+                            <option key={d.canonical} value={d.canonical}>
+                              {d.canonical}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="field-label">Event Enrollments &amp; Team Assignment</label>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                      maxHeight: '260px',
+                      overflowY: 'auto',
+                      padding: '4px 0',
+                    }}
+                  >
+                    {events.map((ev) => {
+                      const entry = editRegsMap[ev.id] ?? {
+                        active: false,
+                        teamName: '',
+                        teamRole: '',
+                        isFinalist: false,
+                      };
+                      return (
+                        <div
+                          key={ev.id}
+                          style={{
+                            padding: '10px 12px',
+                            borderRadius: '6px',
+                            border: '1px solid var(--border)',
+                            background: 'var(--surface-subtle)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '8px',
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: '8px',
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <label
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '8px',
+                                fontWeight: 600,
+                                fontSize: '13px',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                aria-label={`Enroll ${ev.name}`}
+                                checked={entry.active}
+                                onChange={(e) =>
+                                  setEditRegsMap((prev) => ({
+                                    ...prev,
+                                    [ev.id]: { ...entry, active: e.target.checked },
+                                  }))
+                                }
+                              />
+                              <span>{ev.name}</span>
+                            </label>
+                            {entry.isFinalist && (
+                              <span className="status-badge completed">Shortlisted Finalist</span>
+                            )}
+                          </div>
+                          {entry.active && (
+                            <div
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                                gap: '8px',
+                              }}
+                            >
+                              <input
+                                className="input"
+                                aria-label={`${ev.name} Team Name`}
+                                placeholder="Team Name (optional)"
+                                value={entry.teamName}
+                                onChange={(e) =>
+                                  setEditRegsMap((prev) => ({
+                                    ...prev,
+                                    [ev.id]: { ...entry, teamName: e.target.value },
+                                  }))
+                                }
+                              />
+                              <input
+                                className="input"
+                                aria-label={`${ev.name} Team Role`}
+                                placeholder="Team Role (e.g. Leader)"
+                                value={entry.teamRole}
+                                onChange={(e) =>
+                                  setEditRegsMap((prev) => ({
+                                    ...prev,
+                                    [ev.id]: { ...entry, teamRole: e.target.value },
+                                  }))
+                                }
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={editSaving}
+                    onClick={() => setEditingDelegate(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn btn-primary" disabled={editSaving}>
+                    {editSaving ? 'Saving...' : 'Save Delegate Details'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

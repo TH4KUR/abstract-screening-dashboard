@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Pencil, X } from 'lucide-react';
+import { Pencil, Search, X } from 'lucide-react';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useDialogA11y } from '../../hooks/useDialogA11y';
 import { useEventContext } from '../../hooks/useEventContext';
@@ -22,11 +22,14 @@ type EditableEvalRow = {
 };
 
 export function AdminScoreEditor() {
-  const { events } = useEventContext();
-  const [eventId, setEventId] = useState('');
-  const [round, setRound] = useState<SubmissionRound>('prelims');
+  const { events, selectedEventId, selectedRound } = useEventContext();
+  const [eventId, setEventId] = useState(selectedEventId);
+  const [round, setRound] = useState<SubmissionRound>(selectedRound);
   const [rubric, setRubric] = useState<RubricVersion | null>(null);
   const [rows, setRows] = useState<EditableEvalRow[]>([]);
+  const [search, setSearch] = useState('');
+  const [judgeFilter, setJudgeFilter] = useState<string>('all');
+  const [editedOnly, setEditedOnly] = useState(false);
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
@@ -46,8 +49,41 @@ export function AdminScoreEditor() {
   });
 
   useEffect(() => {
-    if (!eventId && events.length > 0) setEventId(events[0].id);
-  }, [events, eventId]);
+    if (!eventId && events.length > 0) {
+      setEventId(selectedEventId || events[0].id);
+    }
+  }, [events, eventId, selectedEventId]);
+
+  const currentEventObj = events.find((e) => e.id === eventId) ?? null;
+  useEffect(() => {
+    if (currentEventObj && currentEventObj.round_mode !== 'prelims_and_finals' && round === 'finals') {
+      setRound('prelims');
+    }
+  }, [currentEventObj, round]);
+
+  const judgeNames = useMemo(
+    () =>
+      Array.from(new Set(rows.map((r) => r.evaluation.judge_name))).sort((a, b) =>
+        a.localeCompare(b),
+      ),
+    [rows],
+  );
+
+  const filteredRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rows.filter((row) => {
+      if (judgeFilter !== 'all' && row.evaluation.judge_name !== judgeFilter) return false;
+      if (editedOnly && row.evaluation.version_number <= 1) return false;
+      if (!q) return true;
+      return (
+        (row.submission.blind_code ?? '').toLowerCase().includes(q) ||
+        row.submission.participant_name.toLowerCase().includes(q) ||
+        row.submission.title.toLowerCase().includes(q) ||
+        (row.submission.department ?? '').toLowerCase().includes(q) ||
+        row.evaluation.judge_name.toLowerCase().includes(q)
+      );
+    });
+  }, [rows, judgeFilter, editedOnly, search]);
 
   const loadData = useCallback(async () => {
     if (!eventId) return;
@@ -148,7 +184,10 @@ export function AdminScoreEditor() {
             className="select"
             style={{ width: 'auto', minWidth: 0, maxWidth: '100%' }}
             value={eventId}
-            onChange={(e) => setEventId(e.target.value)}
+            onChange={(e) => {
+              setEventId(e.target.value);
+              setJudgeFilter('all');
+            }}
           >
             {events.map((ev) => (
               <option key={ev.id} value={ev.id}>
@@ -156,16 +195,79 @@ export function AdminScoreEditor() {
               </option>
             ))}
           </select>
+          {currentEventObj?.round_mode === 'prelims_and_finals' && (
+            <select
+              aria-label="Select round for score editing"
+              className="select"
+              style={{ width: 'auto', minWidth: 0, maxWidth: '100%' }}
+              value={round}
+              onChange={(e) => setRound(e.target.value as SubmissionRound)}
+            >
+              <option value="prelims">Prelims Round</option>
+              <option value="finals">Finals Round</option>
+            </select>
+          )}
+        </div>
+      </div>
+
+      {/* Filter Toolbar */}
+      <div
+        style={{
+          display: 'flex',
+          gap: '10px',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginBottom: '12px',
+        }}
+      >
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
           <select
-            aria-label="Select round for score editing"
+            aria-label="Filter evaluations by judge"
             className="select"
-            style={{ width: 'auto', minWidth: 0, maxWidth: '100%' }}
-            value={round}
-            onChange={(e) => setRound(e.target.value as SubmissionRound)}
+            style={{ width: 'auto' }}
+            value={judgeFilter}
+            onChange={(e) => setJudgeFilter(e.target.value)}
           >
-            <option value="prelims">Prelims Round</option>
-            <option value="finals">Finals Round</option>
+            <option value="all">All Judges ({rows.length})</option>
+            {judgeNames.map((jn) => (
+              <option key={jn} value={jn}>
+                {jn}
+              </option>
+            ))}
           </select>
+
+          <button
+            type="button"
+            aria-pressed={editedOnly}
+            className={`plasma-filter-pill ${editedOnly ? 'active' : ''}`}
+            onClick={() => setEditedOnly((v) => !v)}
+          >
+            Audited Overrides (v2+)
+          </button>
+        </div>
+
+        <div style={{ position: 'relative', width: 'min(100%, 280px)', flex: '1 1 200px' }}>
+          <Search
+            size={14}
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              left: '10px',
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: 'var(--text-muted)',
+              pointerEvents: 'none',
+            }}
+          />
+          <input
+            aria-label="Search evaluations by blind code, participant, title, or judge"
+            className="input"
+            style={{ paddingLeft: '30px' }}
+            placeholder="Search blind code, participant, judge..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
         </div>
       </div>
 
@@ -180,7 +282,13 @@ export function AdminScoreEditor() {
       )}
 
       {loading ? (
-        <div>Loading active evaluations...</div>
+        <div className="table-skeleton" role="status" aria-live="polite" aria-label="Loading active evaluations">
+          <div className="table-skeleton-row" />
+          <div className="table-skeleton-row" />
+          <div className="table-skeleton-row" />
+          <div className="table-skeleton-row" />
+          <span className="sr-only">Loading active evaluations...</span>
+        </div>
       ) : (
         <div className="table-wrap">
           <table className="data-table">
@@ -189,35 +297,51 @@ export function AdminScoreEditor() {
                 <th>Blind Code</th>
                 <th>Participant</th>
                 <th>Department</th>
-                <th>Abstract Title</th>
+                <th className="col-title">Abstract Title</th>
                 <th>Judge</th>
                 {criteria.map((c) => (
-                  <th key={c.id}>{c.name}</th>
+                  <th key={c.id} className="col-score">
+                    {c.name}
+                  </th>
                 ))}
-                <th>Total</th>
+                <th className="col-score">Total</th>
                 <th>Version</th>
-                <th>Edit</th>
+                <th className="col-actions">Edit</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => (
+              {filteredRows.map((row) => (
                 <tr key={row.evaluation.evaluation_id}>
                   <td>
-                    <code>{row.submission.blind_code}</code>
+                    <span className="plasma-code-chip">{row.submission.blind_code}</span>
                   </td>
                   <td>{row.submission.participant_name}</td>
                   <td>{row.submission.department ?? '—'}</td>
-                  <td>{row.submission.title}</td>
+                  <td className="col-title">
+                    <div className="title-clamp-3" title={row.submission.title}>
+                      {row.submission.title}
+                    </div>
+                  </td>
                   <td>{row.evaluation.judge_name}</td>
                   {criteria.map((c) => {
                     const m = row.evaluation.scores.find((s) => s.criterion_id === c.id);
-                    return <td key={c.id}>{m?.score_label ?? m?.score_numeric ?? '—'}</td>;
+                    return (
+                      <td key={c.id} className="col-score">
+                        {m?.score_label ?? m?.score_numeric ?? '—'}
+                      </td>
+                    );
                   })}
-                  <td>
+                  <td className="col-score">
                     <strong>{row.evaluation.total_weighted_score}</strong>
                   </td>
-                  <td>v{row.evaluation.version_number}</td>
                   <td>
+                    <span
+                      className={`status-badge ${row.evaluation.version_number > 1 ? 'warning' : 'neutral'}`}
+                    >
+                      v{row.evaluation.version_number}
+                    </span>
+                  </td>
+                  <td className="col-actions">
                     <button
                       type="button"
                       className="btn btn-sm btn-warning"
@@ -228,10 +352,12 @@ export function AdminScoreEditor() {
                   </td>
                 </tr>
               ))}
-              {rows.length === 0 && (
+              {filteredRows.length === 0 && (
                 <tr>
                   <td colSpan={criteria.length + 8} style={{ textAlign: 'center', padding: '18px' }}>
-                    No submitted evaluations found for this event round.
+                    {rows.length === 0
+                      ? 'No submitted evaluations found for this event round.'
+                      : 'No evaluations match the selected judge or search query.'}
                   </td>
                 </tr>
               )}

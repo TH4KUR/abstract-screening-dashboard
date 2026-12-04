@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { Plus, Search, SlidersHorizontal, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useDialogA11y } from '../../hooks/useDialogA11y';
@@ -13,6 +13,7 @@ import {
 } from '../../services/eventService';
 import { syncDriveFolderPermissions } from '../../services/storageAdminService';
 import { EventRoleType } from '../../types/domain';
+import { ConfirmModal } from '../common/ConfirmModal';
 import { StatusBadge } from '../common/StatusBadge';
 
 type StaffScopeFilter = 'all' | 'admins' | 'chronicles' | 'judges' | 'team_heads';
@@ -43,6 +44,17 @@ function isGlobalRoleOption(role: AllocatableRoleOption): boolean {
   return role === 'platform_admin' || role === 'chronicles_team';
 }
 
+function getInitials(name: string): string {
+  const parts = name
+    .trim()
+    .replace(/^(dr\.?|prof\.?)\s+/i, '')
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'ST';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 export function RoleManager() {
   const { profile: currentUser, revalidate } = useAuth();
   const { events } = useEventContext();
@@ -55,7 +67,8 @@ export function RoleManager() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
-  // Compact Dropdown Role Builder (quick add / additive multi-role allocation)
+  // Compact Dropdown Role Builder (collapsed by default behind "+ Allocate Roles" button)
+  const [allocateOpen, setAllocateOpen] = useState(false);
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
   const [draftRows, setDraftRows] = useState<DraftAllocationRow[]>([
@@ -64,6 +77,11 @@ export function RoleManager() {
 
   // Edit existing staff member modal
   const [editingMember, setEditingMember] = useState<MemberWithRoles | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<{
+    roleId: string;
+    memberEmail: string;
+    roleLabel: string;
+  } | null>(null);
   const [modalName, setModalName] = useState('');
   const [modalAdmin, setModalAdmin] = useState(false);
   const [modalChronicles, setModalChronicles] = useState(false);
@@ -224,6 +242,7 @@ export function RoleManager() {
       setEmail('');
       setFullName('');
       setDraftRows([{ key: `row-${Date.now()}`, role: 'judge', eventId: events[0]?.id ?? '' }]);
+      setAllocateOpen(false);
       await finalizeRoleUpdate(`Allocated roles for ${cleanEmail} cleanly.`, cleanEmail);
     } catch (err) {
       setMsg({
@@ -289,12 +308,15 @@ export function RoleManager() {
     }
   };
 
-  const handleQuickRevokeChip = async (roleId: string, memberEmail: string) => {
+  const handleConfirmQuickRevoke = async () => {
+    if (!revokeTarget) return;
     setBusy(true);
     setMsg(null);
     try {
-      await revokeEventRole(roleId);
-      await finalizeRoleUpdate(`Revoked event role for ${memberEmail}.`, memberEmail);
+      await revokeEventRole(revokeTarget.roleId);
+      const emailTarget = revokeTarget.memberEmail;
+      setRevokeTarget(null);
+      await finalizeRoleUpdate(`Revoked event role for ${emailTarget}.`, emailTarget);
     } catch (err) {
       setMsg({
         text: err instanceof Error ? err.message : 'Revoke failed',
@@ -316,6 +338,16 @@ export function RoleManager() {
       ),
     [members],
   );
+
+  const staffCounts = useMemo(() => {
+    const admins = staffMembers.filter((m) => m.profile.is_platform_admin).length;
+    const chronicles = staffMembers.filter((m) => m.profile.is_chronicles_team).length;
+    const judges = staffMembers.filter((m) => m.eventRoles.some((r) => r.role === 'judge')).length;
+    const teamHeads = staffMembers.filter((m) =>
+      m.eventRoles.some((r) => r.role === 'team_head'),
+    ).length;
+    return { total: staffMembers.length, admins, chronicles, judges, teamHeads };
+  }, [staffMembers]);
 
   const filteredStaff = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -351,179 +383,248 @@ export function RoleManager() {
   }, [staffMembers, search, scopeFilter, eventFilter]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-      {/* Compact Dropdown Role Builder with + Add More Role */}
-      <div className="card">
-        <div className="section-header">
-          <div>
-            <h2 style={{ fontSize: '17px' }}>Allocate Staff & Admin Roles</h2>
-            <p style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 400 }}>
-              Select Role and Event via dropdowns, or click <strong>+ Add More Role</strong> to
-              assign multiple roles and events (including Platform Admin & Chronicles) in one step.
-            </p>
-          </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      {msg && (
+        <div
+          className={`alert ${msg.type}`}
+          role={msg.type === 'error' ? 'alert' : 'status'}
+          aria-live={msg.type === 'error' ? 'assertive' : 'polite'}
+          style={{ marginBottom: 0 }}
+        >
+          {msg.text}
         </div>
+      )}
 
-        {msg && (
-          <div
-            className={`alert ${msg.type}`}
-            role={msg.type === 'error' ? 'alert' : 'status'}
-            aria-live={msg.type === 'error' ? 'assertive' : 'polite'}
-          >
-            {msg.text}
-          </div>
-        )}
-
-        <form onSubmit={handleQuickAllocateSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
-              gap: '12px',
-            }}
-          >
+      {/* Expandable Role Allocation Drawer Card (triggered via "+ Allocate Roles") */}
+      {allocateOpen && (
+        <div className="card">
+          <div className="section-header">
             <div>
-              <label className="field-label" htmlFor="role-alloc-email">
-                Google Email *
-              </label>
-              <input
-                id="role-alloc-email"
-                type="email"
-                required
-                className="input"
-                placeholder="member@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-              />
+              <h2 style={{ fontSize: '17px' }}>Allocate Staff &amp; Admin Roles</h2>
+              <p style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 400 }}>
+                Select Role and Event via dropdowns, or click <strong>+ Add More Role</strong> to
+                assign multiple roles and events (including Platform Admin &amp; Chronicles) in one
+                step.
+              </p>
             </div>
-            <div>
-              <label className="field-label">Full Name</label>
-              <input
-                type="text"
-                className="input"
-                placeholder="Dr. Full Name"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-              />
-            </div>
-          </div>
-
-          {/* Dynamic Role + Event Dropdown Rows */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            {draftRows.map((row, idx) => {
-              const isGlobal = isGlobalRoleOption(row.role);
-              return (
-                <div
-                  key={row.key}
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns:
-                      draftRows.length > 1
-                        ? 'repeat(auto-fit, minmax(min(100%, 200px), 1fr)) auto'
-                        : 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))',
-                    gap: '10px',
-                    alignItems: 'end',
-                    padding: '10px 12px',
-                    borderRadius: '8px',
-                    background: '#f8fbfc',
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  <div>
-                    <label className="field-label">Role #{idx + 1}</label>
-                    <select
-                      aria-label={`Role Row ${idx + 1}`}
-                      className="select"
-                      value={row.role}
-                      onChange={(e) =>
-                        handleUpdateDraftRow(row.key, {
-                          role: e.target.value as AllocatableRoleOption,
-                        })
-                      }
-                    >
-                      <option value="judge">Judge (Blinded)</option>
-                      <option value="team_head">Team Head (Oversight)</option>
-                      <option value="platform_admin">Platform Administrator (Global)</option>
-                      <option value="chronicles_team">Kakatiya Chronicles Team (Global)</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="field-label">Event #{idx + 1}</label>
-                    {isGlobal ? (
-                      <select
-                        aria-label={`Event Row ${idx + 1}`}
-                        className="select"
-                        disabled
-                        value=""
-                      >
-                        <option value="">Global — All Events</option>
-                      </select>
-                    ) : (
-                      <select
-                        aria-label={`Event Row ${idx + 1}`}
-                        className="select"
-                        value={row.eventId || events[0]?.id || ''}
-                        onChange={(e) =>
-                          handleUpdateDraftRow(row.key, { eventId: e.target.value })
-                        }
-                      >
-                        {events.map((ev) => (
-                          <option key={ev.id} value={ev.id}>
-                            {ev.name}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-
-                  {draftRows.length > 1 && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      aria-label={`Remove Role Row ${idx + 1}`}
-                      onClick={() => handleRemoveDraftRow(row.key)}
-                      title="Remove this role row"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
             <button
               type="button"
               className="btn btn-sm"
-              disabled={busy}
-              onClick={handleAddDraftRow}
+              onClick={() => setAllocateOpen(false)}
             >
-              <Plus size={14} /> Add More Role
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
-              <UserPlus size={15} /> Save & Allocate Roles
+              <X size={14} aria-hidden="true" /> Close
             </button>
           </div>
-        </form>
-      </div>
 
-      {/* Staff & Admins Directory (Delegates completely excluded) */}
+          <form
+            onSubmit={handleQuickAllocateSubmit}
+            style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
+          >
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
+                gap: '12px',
+              }}
+            >
+              <div>
+                <label className="field-label" htmlFor="role-alloc-email">
+                  Google Email *
+                </label>
+                <input
+                  id="role-alloc-email"
+                  type="email"
+                  required
+                  className="input"
+                  placeholder="member@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="field-label">Full Name</label>
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="Dr. Full Name"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {/* Dynamic Role + Event Dropdown Rows with fixed column tracks (no width jump) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {draftRows.map((row, idx) => {
+                const isGlobal = isGlobalRoleOption(row.role);
+                return (
+                  <div
+                    key={row.key}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'minmax(170px, 1fr) minmax(170px, 1fr) 36px',
+                      gap: '10px',
+                      alignItems: 'end',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      background: 'var(--surface-subtle)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    <div>
+                      <label className="field-label">Role #{idx + 1}</label>
+                      <select
+                        aria-label={`Role Row ${idx + 1}`}
+                        className="select"
+                        value={row.role}
+                        onChange={(e) =>
+                          handleUpdateDraftRow(row.key, {
+                            role: e.target.value as AllocatableRoleOption,
+                          })
+                        }
+                      >
+                        <option value="judge">Judge (Blinded)</option>
+                        <option value="team_head">Team Head (Oversight)</option>
+                        <option value="platform_admin">Platform Administrator (Global)</option>
+                        <option value="chronicles_team">Kakatiya Chronicles Team (Global)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="field-label">Event #{idx + 1}</label>
+                      {isGlobal ? (
+                        <select
+                          aria-label={`Event Row ${idx + 1}`}
+                          className="select"
+                          disabled
+                          value=""
+                        >
+                          <option value="">Global — All Events</option>
+                        </select>
+                      ) : (
+                        <select
+                          aria-label={`Event Row ${idx + 1}`}
+                          className="select"
+                          value={row.eventId || events[0]?.id || ''}
+                          onChange={(e) =>
+                            handleUpdateDraftRow(row.key, { eventId: e.target.value })
+                          }
+                        >
+                          {events.map((ev) => (
+                            <option key={ev.id} value={ev.id}>
+                              {ev.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
+                    {draftRows.length > 1 ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        aria-label={`Remove Role Row ${idx + 1}`}
+                        onClick={() => handleRemoveDraftRow(row.key)}
+                        title="Remove this role row"
+                        style={{ padding: '0', width: '36px', height: '36px' }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    ) : (
+                      <div style={{ width: '36px', height: '36px' }} aria-hidden="true" />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy}
+                onClick={handleAddDraftRow}
+              >
+                <Plus size={14} /> Add More Role
+              </button>
+              <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
+                <UserPlus size={14} /> Save &amp; Allocate Roles
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Database-Style Staff & RBAC Directory (Delegates completely excluded) */}
       <div className="card">
-        <div className="section-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Users size={18} color="var(--primary)" />
-            <h2 style={{ fontSize: '17px' }}>
-              Staff, Judges & Admins ({filteredStaff.length})
-            </h2>
+        <div className="section-header" style={{ marginBottom: '12px' }}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Users size={18} color="var(--primary)" />
+              <h2 style={{ fontSize: '17px' }}>
+                Staff, Judges &amp; Admins ({filteredStaff.length})
+              </h2>
+            </div>
+            <p style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 400 }}>
+              Structured RBAC permissions matrix across global administration and per-event judging.
+            </p>
           </div>
 
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <button
+            type="button"
+            className={`btn btn-sm ${allocateOpen ? '' : 'btn-primary'}`}
+            onClick={() => setAllocateOpen((v) => !v)}
+          >
+            {allocateOpen ? (
+              <>
+                <X size={14} aria-hidden="true" /> Close Role Builder
+              </>
+            ) : (
+              <>
+                <UserPlus size={14} aria-hidden="true" /> Allocate Roles
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Unified Database Grid Toolbar (Interactive Scope Filter Pills + Event + Search) */}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '10px',
+            flexWrap: 'wrap',
+            marginBottom: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }} role="group" aria-label="Filter staff by permission role">
+            {(
+              [
+                { id: 'all', label: `All (${staffCounts.total})` },
+                { id: 'admins', label: `Admins (${staffCounts.admins})` },
+                { id: 'chronicles', label: `Chronicles (${staffCounts.chronicles})` },
+                { id: 'judges', label: `Judges (${staffCounts.judges})` },
+                { id: 'team_heads', label: `Team Heads (${staffCounts.teamHeads})` },
+              ] as Array<{ id: StaffScopeFilter; label: string }>
+            ).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                aria-pressed={scopeFilter === pill.id}
+                className={`plasma-filter-pill ${scopeFilter === pill.id ? 'active' : ''}`}
+                onClick={() => setScopeFilter(pill.id)}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', flex: '1 1 280px', justifyContent: 'flex-end' }}>
             <select
               aria-label="Filter Roles by Event"
               className="select"
-              style={{ width: 'auto' }}
+              style={{ width: 'auto', minWidth: '150px' }}
               value={eventFilter}
               onChange={(e) => setEventFilter(e.target.value)}
             >
@@ -534,54 +635,49 @@ export function RoleManager() {
                 </option>
               ))}
             </select>
-            <select
-              aria-label="Filter Staff"
-              className="select"
-              style={{ width: 'auto' }}
-              value={scopeFilter}
-              onChange={(e) => setScopeFilter(e.target.value as StaffScopeFilter)}
-            >
-              <option value="all">All Staff & Admins</option>
-              <option value="admins">Platform Admins</option>
-              <option value="chronicles">Chronicles Team</option>
-              <option value="judges">Judges</option>
-              <option value="team_heads">Team Heads</option>
-            </select>
-            <input
-              aria-label="Search staff members"
-              className="input"
-              style={{ width: 'min(100%, 230px)', flex: '1 1 min(100%, 190px)' }}
-              placeholder="Search name, email, event..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+            <div style={{ position: 'relative', width: 'min(100%, 240px)', flex: '1 1 180px' }}>
+              <Search
+                size={14}
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  left: '10px',
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  color: 'var(--text-muted)',
+                  pointerEvents: 'none',
+                }}
+              />
+              <input
+                aria-label="Search staff members"
+                className="input"
+                style={{ paddingLeft: '30px' }}
+                placeholder="Search name, email, event..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
           </div>
         </div>
 
         {loading ? (
-          <div
-            style={{
-              minHeight: '200px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '10px',
-              color: 'var(--text-muted)',
-            }}
-          >
-            <div className="spinner" style={{ width: '22px', height: '22px' }} />
-            <span>Loading staff directory...</span>
+          <div className="table-skeleton" role="status" aria-live="polite" aria-label="Loading staff directory">
+            <div className="table-skeleton-row" />
+            <div className="table-skeleton-row" />
+            <div className="table-skeleton-row" />
+            <div className="table-skeleton-row" />
+            <span className="sr-only">Loading staff directory...</span>
           </div>
         ) : (
           <div className="table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Staff Member</th>
-                  <th>Global Roles</th>
-                  <th>Event Roles</th>
-                  <th>Status</th>
-                  <th>Action</th>
+                  <th>Member</th>
+                  <th>Global Scope</th>
+                  <th>Event Assignments</th>
+                  <th>State</th>
+                  <th className="col-actions">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -591,32 +687,45 @@ export function RoleManager() {
                   return (
                     <tr key={m.profile.id}>
                       <td>
-                        <div style={{ fontWeight: 600 }}>
-                          {m.profile.full_name}
-                          {isSelf && (
-                            <span
-                              style={{
-                                marginLeft: '6px',
-                                fontSize: '10px',
-                                color: 'var(--primary)',
-                                fontWeight: 700,
-                              }}
-                            >
-                              (You)
-                            </span>
-                          )}
-                        </div>
-                        <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                          {m.profile.email}
+                        <div className="member-cell">
+                          <div className="member-avatar" aria-hidden="true">
+                            {getInitials(m.profile.full_name)}
+                          </div>
+                          <div className="member-meta">
+                            <div className="member-name-row">
+                              <span>{m.profile.full_name}</span>
+                              {isSelf && (
+                                <span
+                                  style={{
+                                    fontSize: '10.5px',
+                                    padding: '1px 5px',
+                                    borderRadius: '4px',
+                                    background: 'var(--primary-soft)',
+                                    color: 'var(--primary)',
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  You
+                                </span>
+                              )}
+                            </div>
+                            <div className="member-email">{m.profile.email}</div>
+                          </div>
                         </div>
                       </td>
                       <td>
-                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
                           {m.profile.is_platform_admin && (
-                            <span className="status-badge info">Platform Admin</span>
+                            <span className="rbac-chip admin">
+                              <span className="rbac-chip-dot" aria-hidden="true" />
+                              Platform Admin
+                            </span>
                           )}
                           {m.profile.is_chronicles_team && (
-                            <span className="status-badge completed">Chronicles Team</span>
+                            <span className="rbac-chip chronicles">
+                              <span className="rbac-chip-dot" aria-hidden="true" />
+                              Chronicles Team
+                            </span>
                           )}
                           {!m.profile.is_platform_admin && !m.profile.is_chronicles_team && (
                             <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>—</span>
@@ -624,35 +733,37 @@ export function RoleManager() {
                         </div>
                       </td>
                       <td>
-                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                          {m.eventRoles.map((er) => (
-                            <span
-                              key={er.id}
-                              className="status-badge pending"
-                              style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                            >
-                              <span>
-                                {er.events?.name ?? er.event_id}: {er.role.replace('_', ' ')}
-                              </span>
-                              <button
-                                type="button"
-                                aria-label={`Revoke ${er.role} on ${er.events?.name ?? er.event_id} for ${m.profile.email}`}
-                                disabled={busy}
-                                onClick={() => handleQuickRevokeChip(er.id, m.profile.email)}
-                                style={{
-                                  border: 'none',
-                                  background: 'transparent',
-                                  cursor: 'pointer',
-                                  padding: '0 2px',
-                                  lineHeight: 1,
-                                  fontWeight: 800,
-                                  color: 'inherit',
-                                }}
+                        <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                          {m.eventRoles.map((er) => {
+                            const roleTitle =
+                              er.role === 'team_head' ? 'Team Head' : 'Judge';
+                            return (
+                              <span
+                                key={er.id}
+                                className={`rbac-chip ${er.role === 'team_head' ? 'team_head' : 'judge'}`}
                               >
-                                ×
-                              </button>
-                            </span>
-                          ))}
+                                <span className="rbac-chip-dot" aria-hidden="true" />
+                                <span>
+                                  {er.events?.name ?? er.event_id} · {roleTitle}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="rbac-chip-revoke"
+                                  aria-label={`Revoke ${er.role} on ${er.events?.name ?? er.event_id} for ${m.profile.email}`}
+                                  disabled={busy}
+                                  onClick={() =>
+                                    setRevokeTarget({
+                                      roleId: er.id,
+                                      memberEmail: m.profile.email,
+                                      roleLabel: `${er.events?.name ?? er.event_id}: ${roleTitle}`,
+                                    })
+                                  }
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            );
+                          })}
                           {m.eventRoles.length === 0 && (
                             <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
                               No event-specific roles
@@ -663,13 +774,15 @@ export function RoleManager() {
                       <td>
                         <StatusBadge status={m.profile.is_active ? 'active' : 'archived'} />
                       </td>
-                      <td>
+                      <td className="col-actions">
                         <button
                           type="button"
-                          className="btn btn-sm btn-primary"
+                          className="btn btn-sm"
+                          aria-label={`Manage roles for ${m.profile.email}`}
                           onClick={() => openEditModal(m)}
                         >
-                          Allocate Roles
+                          <SlidersHorizontal size={13} aria-hidden="true" />
+                          Manage
                         </button>
                       </td>
                     </tr>
@@ -755,7 +868,7 @@ export function RoleManager() {
                     gap: '8px',
                     padding: '12px',
                     borderRadius: '8px',
-                    background: '#f8fbfc',
+                    background: 'var(--surface-subtle)',
                     border: '1px solid var(--border)',
                   }}
                 >
@@ -874,6 +987,17 @@ export function RoleManager() {
           </div>,
           document.body,
         )}
+
+      <ConfirmModal
+        open={revokeTarget !== null}
+        title="Revoke Event Role"
+        description={`Remove "${revokeTarget?.roleLabel}" permission from ${revokeTarget?.memberEmail}?`}
+        confirmLabel="Revoke Role"
+        variant="warning"
+        busy={busy}
+        onCancel={() => setRevokeTarget(null)}
+        onConfirm={handleConfirmQuickRevoke}
+      />
     </div>
   );
 }

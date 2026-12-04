@@ -169,6 +169,8 @@ describe('EventManager Multi-Slot Additional Uploads & Judge Visibility Toggle',
     MOCK_UPSERT_EVENT.mockClear();
     const { container } = render(<EventManager />);
 
+    fireEvent.click(screen.getByRole('button', { name: /Create New Event/i }));
+
     const nameInput = container.querySelector('form input.input') as HTMLInputElement;
     fireEvent.change(nameInput, { target: { value: 'Poster Contest' } });
 
@@ -219,6 +221,8 @@ describe('EventManager Multi-Slot Additional Uploads & Judge Visibility Toggle',
   it('rejects duplicate headings so Drive subfolders never collide', async () => {
     MOCK_UPSERT_EVENT.mockClear();
     const { container } = render(<EventManager />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Create New Event/i }));
 
     const nameInput = container.querySelector('form input.input') as HTMLInputElement;
     fireEvent.change(nameInput, { target: { value: 'Dup Test' } });

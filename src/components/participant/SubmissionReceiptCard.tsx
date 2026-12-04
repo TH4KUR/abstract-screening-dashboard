@@ -161,8 +161,8 @@ export function SubmissionReceiptCard({
           </div>
         )}
         <div>
-          <strong>Submission Reference:</strong>{' '}
-          <code>{submission.blind_code ?? submission.id.slice(0, 8)}</code>
+          <strong>Submission Receipt:</strong>{' '}
+          <code>REC-{submission.id.slice(0, 8).toUpperCase()}</code>
         </div>
         <div>
           <strong>Submitted At:</strong>{' '}

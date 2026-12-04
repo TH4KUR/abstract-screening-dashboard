@@ -231,6 +231,7 @@ export function ViewScoresTable() {
   const renderTitleLink = (submissionId: string, title: string) => (
     <button
       type="button"
+      className="title-clamp-3"
       onClick={() => navigate(`/screening?submissionId=${submissionId}&round=${selectedRound}`)}
       style={{
         background: 'none',
@@ -242,7 +243,7 @@ export function ViewScoresTable() {
         cursor: 'pointer',
         textDecoration: 'underline',
       }}
-      title="Open this abstract in Screening Workspace"
+      title={`${title} (Open in Screening Workspace)`}
     >
       {title}
     </button>
@@ -337,18 +338,12 @@ export function ViewScoresTable() {
         </div>
       )}
       {loading ? (
-        <div
-          style={{
-            minHeight: '240px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '10px',
-            color: 'var(--text-muted)',
-          }}
-        >
-          <div className="spinner" style={{ width: '22px', height: '22px' }} />
-          <span>Loading scores...</span>
+        <div className="table-skeleton" role="status" aria-live="polite" aria-label="Loading scores">
+          <div className="table-skeleton-row" />
+          <div className="table-skeleton-row" />
+          <div className="table-skeleton-row" />
+          <div className="table-skeleton-row" />
+          <span className="sr-only">Loading scores...</span>
         </div>
       ) : canSeeIdentities ? (
         <div className="table-wrap">
@@ -359,12 +354,14 @@ export function ViewScoresTable() {
                 <th>Participant</th>
                 <th>Email</th>
                 <th>Department</th>
-                <th>Abstract Title</th>
+                <th className="col-title">Abstract Title</th>
                 <th>Judge</th>
                 {criteria.map((c) => (
-                  <th key={c.id}>{c.name}</th>
+                  <th key={c.id} className="col-score">
+                    {c.name}
+                  </th>
                 ))}
-                <th>Total</th>
+                <th className="col-score">Total</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -373,17 +370,19 @@ export function ViewScoresTable() {
                 !ev ? (
                   <tr key={`${sub.submission_id}-pending-${judgeFilter}`}>
                     <td>
-                      <code>{sub.blind_code}</code>
+                      <span className="plasma-code-chip">{sub.blind_code}</span>
                     </td>
                     <td>{sub.participant_name}</td>
                     <td>{sub.participant_email}</td>
                     <td>{sub.department ?? '—'}</td>
-                    <td>{renderTitleLink(sub.submission_id, sub.title)}</td>
+                    <td className="col-title">{renderTitleLink(sub.submission_id, sub.title)}</td>
                     <td style={{ color: 'var(--text-muted)' }}>—</td>
                     {criteria.map((c) => (
-                      <td key={c.id}>—</td>
+                      <td key={c.id} className="col-score">
+                        —
+                      </td>
                     ))}
-                    <td>—</td>
+                    <td className="col-score">—</td>
                     <td>
                       <StatusBadge status="pending" />
                     </td>
@@ -391,20 +390,24 @@ export function ViewScoresTable() {
                 ) : (
                   <tr key={ev.evaluation_id}>
                     <td>
-                      <code>{sub.blind_code}</code>
+                      <span className="plasma-code-chip">{sub.blind_code}</span>
                     </td>
                     <td>{sub.participant_name}</td>
                     <td>{sub.participant_email}</td>
                     <td>{sub.department ?? '—'}</td>
-                    <td>{renderTitleLink(sub.submission_id, sub.title)}</td>
+                    <td className="col-title">{renderTitleLink(sub.submission_id, sub.title)}</td>
                     <td>
                       {ev.judge_name} (v{ev.version_number})
                     </td>
                     {criteria.map((c) => {
                       const match = ev.scores.find((s) => s.criterion_id === c.id);
-                      return <td key={c.id}>{match?.score_label ?? match?.score_numeric ?? '—'}</td>;
+                      return (
+                        <td key={c.id} className="col-score">
+                          {match?.score_label ?? match?.score_numeric ?? '—'}
+                        </td>
+                      );
                     })}
-                    <td>
+                    <td className="col-score">
                       <strong>{ev.total_weighted_score}</strong>
                     </td>
                     <td>
@@ -430,38 +433,44 @@ export function ViewScoresTable() {
               <tr>
                 <th>Blind Code</th>
                 <th>Department</th>
-                <th>Abstract Title</th>
+                <th className="col-title">Abstract Title</th>
                 <th>Evaluator</th>
                 {criteria.map((c) => (
-                  <th key={c.id}>{c.name}</th>
+                  <th key={c.id} className="col-score">
+                    {c.name}
+                  </th>
                 ))}
-                <th>Total</th>
+                <th className="col-score">Total</th>
                 <th>Status</th>
-                <th>Action</th>
+                <th className="col-actions">Action</th>
               </tr>
             </thead>
             <tbody>
               {filteredJudgeRows.map((r) => (
                 <tr key={r.evaluation_id}>
                   <td>
-                    <code>{r.blind_code}</code>
+                    <span className="plasma-code-chip">{r.blind_code}</span>
                   </td>
                   <td>{r.department ?? '—'}</td>
-                  <td>{renderTitleLink(r.submission_id, r.title)}</td>
+                  <td className="col-title">{renderTitleLink(r.submission_id, r.title)}</td>
                   <td>
                     {r.judge_label} (v{r.version_number})
                   </td>
                   {criteria.map((c) => {
                     const match = r.scores.find((s) => s.criterion_id === c.id);
-                    return <td key={c.id}>{match?.score_label ?? match?.score_numeric ?? '—'}</td>;
+                    return (
+                      <td key={c.id} className="col-score">
+                        {match?.score_label ?? match?.score_numeric ?? '—'}
+                      </td>
+                    );
                   })}
-                  <td>
+                  <td className="col-score">
                     <strong>{r.total_weighted_score}</strong>
                   </td>
                   <td>
                     <StatusBadge status="completed" />
                   </td>
-                  <td>
+                  <td className="col-actions">
                     {r.is_own_evaluation && selectedEvent.allow_reevaluation ? (
                       <button
                         type="button"

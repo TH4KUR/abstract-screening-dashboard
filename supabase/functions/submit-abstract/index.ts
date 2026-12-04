@@ -513,11 +513,12 @@ Deno.serve(async (req) => {
       },
     });
 
+    const { blind_code: _omittedBlindCode, ...participantSubmission } = finalSub;
+
     return jsonResponse(
       {
         success: true,
-        submission: finalSub,
-        blind_code: blindCode,
+        submission: participantSubmission,
         drive_preview_url: uploaded.previewUrl,
       },
       200,

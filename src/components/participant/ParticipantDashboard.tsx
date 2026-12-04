@@ -127,7 +127,7 @@ export function ParticipantDashboard() {
                     border: '1px solid var(--border)',
                     borderRadius: '8px',
                     padding: '18px',
-                    background: '#ffffff',
+                    background: 'var(--surface)',
                   }}
                 >
                   <div
@@ -308,8 +308,8 @@ export function ParticipantDashboard() {
                     {viewingSubmission.title}
                   </h3>
                   <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                    Read-Only Submission Preview • Reference:{' '}
-                    <code>{viewingSubmission.blind_code}</code>
+                    Read-Only Submission Preview • Receipt:{' '}
+                    <code>REC-{viewingSubmission.id.slice(0, 8).toUpperCase()}</code>
                   </div>
                 </div>
                 <button

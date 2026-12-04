@@ -212,7 +212,7 @@ export function FinalSubmissionWizard({
           gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
           gap: '10px',
           padding: '12px',
-          background: '#f8fafb',
+          background: 'var(--surface-subtle)',
           borderRadius: '6px',
           border: '1px solid var(--border)',
           marginBottom: '14px',
@@ -358,7 +358,7 @@ export function FinalSubmissionWizard({
                     height: '8px',
                     width: '100%',
                     borderRadius: '999px',
-                    background: '#e2e8f0',
+                    background: 'var(--track-bg)',
                     overflow: 'hidden',
                   }}
                 >
@@ -428,7 +428,7 @@ export function FinalSubmissionWizard({
             alignItems: 'flex-start',
             gap: '10px',
             padding: '12px',
-            background: '#f8fafb',
+            background: 'var(--surface-subtle)',
             borderRadius: '6px',
             border: '1px solid var(--border)',
             cursor: 'pointer',

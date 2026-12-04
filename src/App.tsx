@@ -7,6 +7,7 @@ import { OfflineBanner } from './components/common/OfflineBanner';
 import { TopNav } from './components/common/TopNav';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { EventProvider } from './hooks/useEventContext';
+import { ThemeProvider } from './hooks/useTheme';
 
 const AccessDeniedPage = lazy(() =>
   import('./components/auth/AccessDeniedPage').then((m) => ({ default: m.AccessDeniedPage })),
@@ -150,16 +151,18 @@ function AppRoutes() {
 export function App() {
   return (
     <ErrorBoundary>
-      <BrowserRouter>
-        <AuthProvider>
-          <EventProvider>
-            <div className="app-root">
-              <LocalTestBanner />
-              <AppRoutes />
-            </div>
-          </EventProvider>
-        </AuthProvider>
-      </BrowserRouter>
+      <ThemeProvider>
+        <BrowserRouter>
+          <AuthProvider>
+            <EventProvider>
+              <div className="app-root">
+                <LocalTestBanner />
+                <AppRoutes />
+              </div>
+            </EventProvider>
+          </AuthProvider>
+        </BrowserRouter>
+      </ThemeProvider>
     </ErrorBoundary>
   );
 }

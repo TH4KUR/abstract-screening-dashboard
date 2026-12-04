@@ -310,7 +310,9 @@ Deno.serve(async (req) => {
       },
     });
 
-    return jsonResponse({ success: true, submission: submissionRow, verified }, 200, req);
+    const { blind_code: _omittedBlindCode, ...participantSubmission } = submissionRow;
+
+    return jsonResponse({ success: true, submission: participantSubmission, verified }, 200, req);
   } catch (err) {
     if (usedNode && uploadedExtraObjectIds.length > 0) {
       const provider = createProviderForNode(usedNode);

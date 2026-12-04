@@ -184,6 +184,7 @@ describe('Section 32: Extraction Auto-Upgrade, Metadata Copy Blocks & Team Forma
     ]);
 
     render(<ParticipantImport />);
+    fireEvent.click(screen.getByRole('button', { name: /External DB Connectors/i }));
     await screen.findByText('Kriti Registration Portal (Demo)');
     fireEvent.click(screen.getByRole('button', { name: /Preview Rows/i }));
 

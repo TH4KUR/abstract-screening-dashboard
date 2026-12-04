@@ -38,7 +38,8 @@ type StorageAdminAction =
       priority: number;
     }
   | { action: 'acknowledge_alert'; alert_id: string }
-  | { action: 'sync_folder_permissions'; node_id?: string };
+  | { action: 'sync_folder_permissions'; node_id?: string }
+  | { action: 'delete_node'; node_id: string };
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -347,6 +348,59 @@ Deno.serve(async (req) => {
           nodeId: body.node_id,
         });
         return jsonResponse(summary, 200, req);
+      }
+
+      case 'delete_node': {
+        if (!body.node_id) {
+          throw new HttpError('Missing node_id', 400, 'BAD_REQUEST');
+        }
+        const { data: node, error: fetchErr } = await adminClient
+          .from('storage_nodes')
+          .select('*')
+          .eq('id', body.node_id)
+          .maybeSingle();
+        if (fetchErr) throw new Error(fetchErr.message);
+        if (!node) {
+          throw new HttpError('Storage node not found', 404, 'NOT_FOUND');
+        }
+        if (node.is_active) {
+          throw new HttpError(
+            'Deactivate this storage node before removing it.',
+            400,
+            'NODE_ACTIVE',
+          );
+        }
+
+        const { count: fileCount, error: countErr } = await adminClient
+          .from('submission_files')
+          .select('id', { count: 'exact', head: true })
+          .eq('storage_node_id', body.node_id);
+        if (countErr) throw new Error(countErr.message);
+        if ((fileCount ?? 0) > 0) {
+          throw new HttpError(
+            `Cannot remove "${node.node_name}" because ${fileCount} stored submission file(s) still reference it.`,
+            409,
+            'NODE_HAS_FILES',
+          );
+        }
+
+        const { error: delErr } = await adminClient
+          .from('storage_nodes')
+          .delete()
+          .eq('id', body.node_id);
+        if (delErr) throw new Error(delErr.message);
+
+        await adminClient.from('storage_routing_logs').insert({
+          storage_node_id: null,
+          action: 'node_deleted',
+          details: {
+            deleted_node_id: body.node_id,
+            node_key: node.node_key,
+            node_name: node.node_name,
+            actor_id: profile.id,
+          },
+        });
+        return jsonResponse({ success: true }, 200, req);
       }
 
       default:

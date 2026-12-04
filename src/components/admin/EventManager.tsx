@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Eye, EyeOff, ListChecks, Plus, Trash2, X } from 'lucide-react';
 import { useEventContext } from '../../hooks/useEventContext';
 import {
   fetchActiveRubric,
@@ -30,6 +30,7 @@ import {
   SubmissionRound,
   SubmissionType,
 } from '../../types/domain';
+import { ConfirmModal } from '../common/ConfirmModal';
 import { StatusBadge } from '../common/StatusBadge';
 
 function FileFormatCheckboxes({
@@ -54,7 +55,7 @@ function FileFormatCheckboxes({
           padding: '10px 12px',
           border: '1px solid var(--border)',
           borderRadius: '6px',
-          background: '#f8fafb',
+          background: 'var(--surface-subtle)',
           fontSize: '12.5px',
         }}
       >
@@ -113,8 +114,17 @@ const DEFAULT_CRITERIA: DraftCriterion[] = [
   },
 ];
 
-export function EventManager() {
-  const { events, refreshEvents } = useEventContext();
+interface EventManagerProps {
+  onNavigateTab?: (tab: 'participants' | 'submissions' | 'roles') => void;
+}
+
+export function EventManager({ onNavigateTab }: EventManagerProps) {
+  const { events, selectedEventId, refreshEvents } = useEventContext();
+  const formRef = useRef<HTMLFormElement>(null);
+  const rubricRef = useRef<HTMLDivElement>(null);
+  const [eventPanelOpen, setEventPanelOpen] = useState(false);
+  const [rubricPanelOpen, setRubricPanelOpen] = useState(false);
+  const [archiveTarget, setArchiveTarget] = useState<EventRecord | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
@@ -151,9 +161,25 @@ export function EventManager() {
 
   useEffect(() => {
     if (!rubricEventId && events.length > 0) {
-      setRubricEventId(events[0].id);
+      setRubricEventId(selectedEventId || events[0].id);
     }
-  }, [events, rubricEventId]);
+  }, [events, rubricEventId, selectedEventId]);
+
+  const rubricEventObj = events.find((ev) => ev.id === rubricEventId) ?? null;
+  useEffect(() => {
+    if (rubricEventObj && rubricEventObj.round_mode !== 'prelims_and_finals' && rubricRound === 'finals') {
+      setRubricRound('prelims');
+    }
+  }, [rubricEventObj, rubricRound]);
+
+  const totalCriteriaWeight = useMemo(
+    () =>
+      criteria.reduce(
+        (sum, c) => sum + (Number.isFinite(Number(c.weight)) ? Number(c.weight) : 0),
+        0,
+      ),
+    [criteria],
+  );
 
   useEffect(() => {
     if (!rubricEventId) return;
@@ -222,10 +248,30 @@ export function EventManager() {
     setStatus(ev.status);
     setAllowReeval(ev.allow_reevaluation);
     setAllowCrossJudge(ev.allow_cross_judge_scores);
+    setEventPanelOpen(true);
+    window.setTimeout(() => {
+      formRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    }, 30);
+  };
+
+  const handleConfirmArchive = async () => {
+    if (!archiveTarget) return;
+    setSaving(true);
+    try {
+      await upsertEvent({ id: archiveTarget.id, status: 'archived' });
+      setMsg({ text: `Archived event "${archiveTarget.name}".`, type: 'success' });
+      setArchiveTarget(null);
+      await refreshEvents();
+    } catch (err) {
+      setMsg({ text: err instanceof Error ? err.message : 'Failed archiving event', type: 'error' });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const resetForm = () => {
     setEditingId(null);
+    setEventPanelOpen(false);
     setName('');
     setSlug('');
     setDescription('');
@@ -454,12 +500,76 @@ export function EventManager() {
       {/* Events List */}
       <div className="card">
         <div className="section-header">
-          <h2 style={{ fontSize: '17px' }}>Configured Events ({events.length})</h2>
-          {editingId && (
-            <button type="button" className="btn btn-sm" onClick={resetForm}>
-              + Create New Event
+          <div>
+            <h2 style={{ fontSize: '17px' }}>Configured Events ({events.length})</h2>
+            <p style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 400 }}>
+              Click <strong>+ Create New Event</strong>, or choose <strong>Edit</strong> /{' '}
+              <strong>Rubric</strong> on any event row to configure settings and judging criteria.
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => {
+                if (eventPanelOpen && !editingId) {
+                  setEventPanelOpen(false);
+                } else {
+                  resetForm();
+                  setEventPanelOpen(true);
+                  window.setTimeout(() => {
+                    formRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+                  }, 30);
+                }
+              }}
+            >
+              {eventPanelOpen && !editingId ? (
+                <>
+                  <X size={14} aria-hidden="true" /> Close Form
+                </>
+              ) : (
+                <>
+                  <Plus size={14} aria-hidden="true" /> Create New Event
+                </>
+              )}
             </button>
-          )}
+            <button
+              type="button"
+              className={`btn btn-sm ${rubricPanelOpen ? 'btn-primary' : ''}`}
+              onClick={() => {
+                setRubricPanelOpen((v) => {
+                  const next = !v;
+                  if (next) {
+                    window.setTimeout(() => {
+                      rubricRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+                    }, 30);
+                  }
+                  return next;
+                });
+              }}
+            >
+              <ListChecks size={14} aria-hidden="true" />{' '}
+              {rubricPanelOpen ? 'Close Rubric Builder' : 'Rubric Builder'}
+            </button>
+            {onNavigateTab && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onNavigateTab('participants')}
+                >
+                  Import Delegates →
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onNavigateTab('roles')}
+                >
+                  Assign Judges →
+                </button>
+              </>
+            )}
+          </div>
         </div>
         <div className="table-wrap">
           <table className="data-table">
@@ -467,7 +577,7 @@ export function EventManager() {
               <tr>
                 <th>Event</th>
                 <th>Rounds</th>
-                <th>Type / Preview</th>
+                <th>Type &amp; Preview</th>
                 <th>Kakatiya Chronicles</th>
                 <th>Deadline</th>
                 <th>Status</th>
@@ -475,83 +585,136 @@ export function EventManager() {
               </tr>
             </thead>
             <tbody>
-              {events.map((ev) => (
-                <tr key={ev.id}>
-                  <td>
-                    <strong>{ev.name}</strong>
-                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{ev.slug}</div>
-                  </td>
-                  <td>{ev.round_mode === 'prelims_and_finals' ? 'Prelims + Finals' : 'Single Round'}</td>
-                  <td>
-                    {ev.submission_type} / <code>{ev.preview_mode}</code>
-                  </td>
-                  <td>
-                    {ev.submission_type === 'document' ? (
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${ev.expose_in_chronicles ? 'btn-primary' : ''}`}
-                        onClick={async () => {
-                          const enabling = !ev.expose_in_chronicles;
-                          await upsertEvent({
-                            id: ev.id,
-                            expose_in_chronicles: enabling,
-                          });
-                          if (enabling) {
-                            const backfill = await runEventChroniclesBackfill(ev.id);
-                            if (backfill.extractedTotal > 0) {
-                              setMsg({
-                                text: `Enabled Chronicles for "${ev.name}" and extracted ${backfill.extractedTotal} existing submission(s).`,
-                                type: 'success',
-                              });
-                            } else if (backfill.error) {
-                              setMsg({
-                                text: `Enabled Chronicles for "${ev.name}". Note: ${backfill.error}`,
-                                type: 'success',
-                              });
-                            }
+              {events.map((ev) => {
+                const subTypeLabel =
+                  ev.submission_type === 'video_file'
+                    ? 'Video File Upload'
+                    : ev.submission_type === 'video_link'
+                      ? 'Drive Video Link'
+                      : 'Document Upload';
+                const previewLabel =
+                  ev.preview_mode === 'structured_copy' ? 'Chronicles Reader' : 'Drive Preview';
+                return (
+                  <tr key={ev.id}>
+                    <td>
+                      <strong>{ev.name}</strong>
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{ev.slug}</div>
+                    </td>
+                    <td>
+                      {ev.round_mode === 'prelims_and_finals' ? 'Prelims + Finals' : 'Single Round'}
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                        <span className="status-badge info">{subTypeLabel}</span>
+                        <span className="status-badge neutral">{previewLabel}</span>
+                      </div>
+                    </td>
+                    <td>
+                      {ev.submission_type === 'document' ? (
+                        <button
+                          type="button"
+                          aria-label={
+                            ev.expose_in_chronicles
+                              ? 'Enabled (Click to Hide)'
+                              : 'Hidden (Click to Show)'
                           }
-                          await refreshEvents();
-                        }}
-                      >
-                        {ev.expose_in_chronicles ? 'Enabled (Click to Hide)' : 'Hidden (Click to Show)'}
-                      </button>
-                    ) : (
-                      <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>N/A (Video)</span>
-                    )}
-                  </td>
-                  <td>{new Date(ev.submission_deadline).toLocaleString()}</td>
-                  <td>
-                    <StatusBadge status={ev.status} />
-                  </td>
-                  <td style={{ display: 'flex', gap: '6px' }}>
-                    <button type="button" className="btn btn-sm" onClick={() => loadEventForEdit(ev)}>
-                      Edit
-                    </button>
-                    {ev.status !== 'archived' && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-secondary"
-                        onClick={async () => {
-                          await upsertEvent({ id: ev.id, status: 'archived' });
-                          await refreshEvents();
-                        }}
-                      >
-                        Archive
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                          title={
+                            ev.expose_in_chronicles
+                              ? 'Enabled in Chronicles (Click to Hide)'
+                              : 'Hidden from Chronicles (Click to Show)'
+                          }
+                          className={`btn btn-sm ${ev.expose_in_chronicles ? 'btn-primary' : ''}`}
+                          onClick={async () => {
+                            const enabling = !ev.expose_in_chronicles;
+                            await upsertEvent({
+                              id: ev.id,
+                              expose_in_chronicles: enabling,
+                            });
+                            if (enabling) {
+                              const backfill = await runEventChroniclesBackfill(ev.id);
+                              if (backfill.extractedTotal > 0) {
+                                setMsg({
+                                  text: `Enabled Chronicles for "${ev.name}" and extracted ${backfill.extractedTotal} existing submission(s).`,
+                                  type: 'success',
+                                });
+                              } else if (backfill.error) {
+                                setMsg({
+                                  text: `Enabled Chronicles for "${ev.name}". Note: ${backfill.error}`,
+                                  type: 'success',
+                                });
+                              }
+                            }
+                            await refreshEvents();
+                          }}
+                        >
+                          {ev.expose_in_chronicles ? 'Enabled' : 'Hidden'}
+                        </button>
+                      ) : (
+                        <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                          N/A (Video)
+                        </span>
+                      )}
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap', fontSize: '12px' }}>
+                      {new Date(ev.submission_deadline).toLocaleString()}
+                    </td>
+                    <td>
+                      <StatusBadge status={ev.status} />
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => loadEventForEdit(ev)}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => {
+                            setRubricEventId(ev.id);
+                            setRubricRound('prelims');
+                            setRubricPanelOpen(true);
+                            window.setTimeout(() => {
+                              rubricRef.current?.scrollIntoView?.({
+                                behavior: 'smooth',
+                                block: 'start',
+                              });
+                            }, 30);
+                          }}
+                        >
+                          Rubric
+                        </button>
+                        {ev.status !== 'archived' && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => setArchiveTarget(ev)}
+                          >
+                            Archive
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* Create / Edit Event Form */}
-      <form className="card" onSubmit={handleSaveEvent}>
-        <div className="section-header">
-          <h2 style={{ fontSize: '17px' }}>{editingId ? `Edit Event: ${name}` : 'Create New Event'}</h2>
-        </div>
+      {/* Create / Edit Event Form (opened via "+ Create New Event" or row "Edit") */}
+      {eventPanelOpen && (
+        <form className="card" ref={formRef} onSubmit={handleSaveEvent}>
+          <div className="section-header">
+            <h2 style={{ fontSize: '17px' }}>{editingId ? `Edit Event: ${name}` : 'Create New Event'}</h2>
+            <button type="button" className="btn btn-sm" onClick={resetForm}>
+              <X size={14} aria-hidden="true" /> {editingId ? 'Cancel Edit' : 'Close'}
+            </button>
+          </div>
         <div
           style={{
             display: 'grid',
@@ -756,7 +919,7 @@ export function EventManager() {
             padding: '12px 14px',
             borderRadius: '6px',
             border: '1px solid var(--border)',
-            background: '#fafcfd',
+            background: 'var(--surface-subtle)',
           }}
         >
           <div
@@ -797,7 +960,7 @@ export function EventManager() {
                       padding: '12px',
                       borderRadius: '6px',
                       border: '1px solid var(--border)',
-                      background: '#ffffff',
+                      background: 'var(--surface)',
                       display: 'flex',
                       flexDirection: 'column',
                       gap: '10px',
@@ -996,225 +1159,278 @@ export function EventManager() {
           )}
         </div>
 
-        <div style={{ marginTop: '16px' }}>
+        <div style={{ marginTop: '16px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <button type="submit" className="btn btn-primary" disabled={saving}>
             {saving ? 'Saving...' : editingId ? 'Update Event' : 'Create Event'}
           </button>
+          <button type="button" className="btn" onClick={resetForm} disabled={saving}>
+            Cancel
+          </button>
         </div>
-      </form>
+        </form>
+      )}
 
-      {/* Configurable Rubric Builder */}
-      <div className="card">
-        <div className="section-header">
-          <h2 style={{ fontSize: '17px' }}>Event Rubric Configuration</h2>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <select
-              className="select"
-              style={{ width: 'auto' }}
-              value={rubricEventId}
-              onChange={(e) => setRubricEventId(e.target.value)}
-            >
-              {events.map((ev) => (
-                <option key={ev.id} value={ev.id}>
-                  {ev.name}
-                </option>
-              ))}
-            </select>
-            <select
-              className="select"
-              style={{ width: 'auto' }}
-              value={rubricRound}
-              onChange={(e) => setRubricRound(e.target.value as SubmissionRound)}
-            >
-              <option value="prelims">Prelims Rubric</option>
-              <option value="finals">Finals Rubric</option>
-            </select>
-          </div>
-        </div>
-
-        <div style={{ marginBottom: '14px' }}>
-          <label className="field-label">Rubric Title</label>
-          <input
-            className="input"
-            style={{ maxWidth: '380px' }}
-            value={rubricTitle}
-            onChange={(e) => setRubricTitle(e.target.value)}
-          />
-        </div>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '14px' }}>
-          {criteria.map((c, idx) => (
-            <div
-              key={idx}
-              style={{
-                border: '1px solid var(--border)',
-                borderRadius: '6px',
-                padding: '12px',
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-                gap: '10px',
-                alignItems: 'end',
-              }}
-            >
-              <div>
-                <label className="field-label">Criterion Name</label>
-                <input
-                  className="input"
-                  value={c.name}
-                  onChange={(e) => {
-                    const next = [...criteria];
-                    next[idx].name = e.target.value;
-                    setCriteria(next);
-                  }}
-                />
-              </div>
-              <div>
-                <label className="field-label">Type</label>
-                <select
-                  className="select"
-                  value={c.criterion_type}
-                  onChange={(e) => {
-                    const next = [...criteria];
-                    next[idx].criterion_type = e.target.value as CriterionType;
-                    setCriteria(next);
-                  }}
-                >
-                  <option value="numeric_scale">Numeric Scale</option>
-                  <option value="binary_decision">Accept / Reject</option>
-                </select>
-              </div>
-              {c.criterion_type === 'numeric_scale' && (
-                <>
-                  <div>
-                    <label className="field-label">Min</label>
-                    <input
-                      type="number"
-                      className="input"
-                      value={c.min_score}
-                      onChange={(e) => {
-                        const next = [...criteria];
-                        next[idx].min_score = Number(e.target.value);
-                        setCriteria(next);
-                      }}
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label">Max</label>
-                    <input
-                      type="number"
-                      className="input"
-                      value={c.max_score}
-                      onChange={(e) => {
-                        const next = [...criteria];
-                        next[idx].max_score = Number(e.target.value);
-                        setCriteria(next);
-                      }}
-                    />
-                  </div>
-                </>
-              )}
-              <div>
-                <label className="field-label">Weight</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  min={0}
-                  className="input"
-                  value={c.weight}
-                  onChange={(e) => {
-                    const next = [...criteria];
-                    next[idx].weight = Number(e.target.value);
-                    setCriteria(next);
-                  }}
-                />
-              </div>
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                <label style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center' }}>
-                  <input
-                    type="checkbox"
-                    checked={c.is_mandatory}
-                    onChange={(e) => {
-                      const next = [...criteria];
-                      next[idx].is_mandatory = e.target.checked;
-                      setCriteria(next);
-                    }}
-                  />
-                  Mandatory
-                </label>
-                <label style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center' }}>
-                  <input
-                    type="checkbox"
-                    checked={c.comment_required}
-                    onChange={(e) => {
-                      const next = [...criteria];
-                      next[idx].comment_required = e.target.checked;
-                      setCriteria(next);
-                    }}
-                  />
-                  Req. Note
-                </label>
-              </div>
-              <div style={{ display: 'flex', gap: '4px' }}>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={idx === 0}
-                  onClick={() => moveCriterion(idx, -1)}
-                >
-                  <ArrowUp size={13} />
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={idx === criteria.length - 1}
-                  onClick={() => moveCriterion(idx, 1)}
-                >
-                  <ArrowDown size={13} />
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-danger"
-                  onClick={() => setCriteria(criteria.filter((_, i) => i !== idx))}
-                >
-                  <Trash2 size={13} />
-                </button>
+      {/* Configurable Rubric Builder (opened via "Rubric Builder" or row "Rubric") */}
+      {rubricPanelOpen && (
+        <div className="card" ref={rubricRef}>
+          <div className="section-header">
+            <div>
+              <h2 style={{ fontSize: '17px' }}>Event Rubric Configuration</h2>
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                Criteria: <strong>{criteria.length}</strong> • Combined Weight:{' '}
+                <strong>{totalCriteriaWeight.toFixed(1)}</strong>
               </div>
             </div>
-          ))}
-        </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <select
+                aria-label="Select event for rubric configuration"
+                className="select"
+                style={{ width: 'auto' }}
+                value={rubricEventId}
+                onChange={(e) => setRubricEventId(e.target.value)}
+              >
+                {events.map((ev) => (
+                  <option key={ev.id} value={ev.id}>
+                    {ev.name}
+                  </option>
+                ))}
+              </select>
+              {rubricEventObj?.round_mode === 'prelims_and_finals' && (
+                <select
+                  aria-label="Select round for rubric configuration"
+                  className="select"
+                  style={{ width: 'auto' }}
+                  value={rubricRound}
+                  onChange={(e) => setRubricRound(e.target.value as SubmissionRound)}
+                >
+                  <option value="prelims">Prelims Rubric</option>
+                  <option value="finals">Finals Rubric</option>
+                </select>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setRubricPanelOpen(false)}
+              >
+                <X size={14} aria-hidden="true" /> Close
+              </button>
+            </div>
+          </div>
 
-        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn"
-            onClick={() =>
-              setCriteria([
-                ...criteria,
-                {
-                  name: 'New Criterion',
-                  description: '',
-                  criterion_type: 'numeric_scale',
-                  min_score: 1,
-                  max_score: 10,
-                  weight: 1,
-                  is_mandatory: true,
-                  comment_required: false,
-                },
-              ])
-            }
-          >
-            <Plus size={15} /> Add Criterion
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={saving || criteria.length === 0}
-            onClick={handlePublishRubric}
-          >
-            Publish Active Rubric Version
-          </button>
+          <div style={{ marginBottom: '14px' }}>
+            <label className="field-label">Rubric Title</label>
+            <input
+              className="input"
+              style={{ maxWidth: '380px' }}
+              value={rubricTitle}
+              onChange={(e) => setRubricTitle(e.target.value)}
+            />
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '14px' }}>
+            {criteria.map((c, idx) => (
+              <div
+                key={idx}
+                style={{
+                  border: '1px solid var(--border)',
+                  borderRadius: '6px',
+                  padding: '12px',
+                  background: 'var(--surface-subtle)',
+                  display: 'grid',
+                  gridTemplateColumns:
+                    'minmax(170px, 2fr) minmax(130px, 1.1fr) minmax(150px, 1.1fr) minmax(76px, 0.55fr) auto auto',
+                  gap: '10px',
+                  alignItems: 'end',
+                }}
+              >
+                <div>
+                  <label className="field-label">Criterion Name</label>
+                  <input
+                    className="input"
+                    value={c.name}
+                    onChange={(e) => {
+                      const next = [...criteria];
+                      next[idx].name = e.target.value;
+                      setCriteria(next);
+                    }}
+                  />
+                </div>
+                <div>
+                  <label className="field-label">Type</label>
+                  <select
+                    className="select"
+                    value={c.criterion_type}
+                    onChange={(e) => {
+                      const next = [...criteria];
+                      next[idx].criterion_type = e.target.value as CriterionType;
+                      setCriteria(next);
+                    }}
+                  >
+                    <option value="numeric_scale">Numeric Scale</option>
+                    <option value="binary_decision">Accept / Reject</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="field-label">Scale Range</label>
+                  {c.criterion_type === 'numeric_scale' ? (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                      <input
+                        type="number"
+                        aria-label={`Criterion ${idx + 1} Min`}
+                        placeholder="Min"
+                        className="input"
+                        value={c.min_score}
+                        onChange={(e) => {
+                          const next = [...criteria];
+                          next[idx].min_score = Number(e.target.value);
+                          setCriteria(next);
+                        }}
+                      />
+                      <input
+                        type="number"
+                        aria-label={`Criterion ${idx + 1} Max`}
+                        placeholder="Max"
+                        className="input"
+                        value={c.max_score}
+                        onChange={(e) => {
+                          const next = [...criteria];
+                          next[idx].max_score = Number(e.target.value);
+                          setCriteria(next);
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        minHeight: '36px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        padding: '0 10px',
+                        borderRadius: 'var(--radius-md)',
+                        border: '1px solid var(--border)',
+                        background: 'var(--surface)',
+                        fontSize: '12px',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      Accept / Reject
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label className="field-label">Weight</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min={0}
+                    className="input"
+                    value={c.weight}
+                    onChange={(e) => {
+                      const next = [...criteria];
+                      next[idx].weight = Number(e.target.value);
+                      setCriteria(next);
+                    }}
+                  />
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', paddingBottom: '6px' }}>
+                  <label style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center', whiteSpace: 'nowrap' }}>
+                    <input
+                      type="checkbox"
+                      checked={c.is_mandatory}
+                      onChange={(e) => {
+                        const next = [...criteria];
+                        next[idx].is_mandatory = e.target.checked;
+                        setCriteria(next);
+                      }}
+                    />
+                    Mandatory
+                  </label>
+                  <label style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center', whiteSpace: 'nowrap' }}>
+                    <input
+                      type="checkbox"
+                      checked={c.comment_required}
+                      onChange={(e) => {
+                        const next = [...criteria];
+                        next[idx].comment_required = e.target.checked;
+                        setCriteria(next);
+                      }}
+                    />
+                    Req. Note
+                  </label>
+                </div>
+                <div style={{ display: 'flex', gap: '4px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={idx === 0}
+                    onClick={() => moveCriterion(idx, -1)}
+                  >
+                    <ArrowUp size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={idx === criteria.length - 1}
+                    onClick={() => moveCriterion(idx, 1)}
+                  >
+                    <ArrowDown size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={() => setCriteria(criteria.filter((_, i) => i !== idx))}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() =>
+                setCriteria([
+                  ...criteria,
+                  {
+                    name: 'New Criterion',
+                    description: '',
+                    criterion_type: 'numeric_scale',
+                    min_score: 1,
+                    max_score: 10,
+                    weight: 1,
+                    is_mandatory: true,
+                    comment_required: false,
+                  },
+                ])
+              }
+            >
+              <Plus size={15} /> Add Criterion
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={saving || criteria.length === 0}
+              onClick={handlePublishRubric}
+            >
+              Publish Active Rubric Version
+            </button>
+          </div>
         </div>
-      </div>
+      )}
+
+      <ConfirmModal
+        open={archiveTarget !== null}
+        title="Archive Event"
+        description={`Archive "${archiveTarget?.name}"? Participants will no longer be able to submit to this event, while existing scores and submissions remain preserved in read-only history.`}
+        confirmLabel="Archive Event"
+        variant="warning"
+        busy={saving}
+        onCancel={() => setArchiveTarget(null)}
+        onConfirm={handleConfirmArchive}
+      />
     </div>
   );
 }

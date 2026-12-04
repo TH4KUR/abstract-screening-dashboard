@@ -1283,7 +1283,6 @@ export const localSandbox = {
         submission_round: s.submission_round,
         title: s.title,
         department: s.department,
-        blind_code: s.blind_code,
         status: s.status,
         submission_version: s.submission_version,
         is_locked: s.is_locked,
@@ -1326,7 +1325,7 @@ export const localSandbox = {
     file: File;
     extraFile?: File | null;
     extraFiles?: ExtraFileUploadInput[];
-  }): { submission: ParticipantSubmissionView; blind_code: string } {
+  }): { submission: ParticipantSubmissionView } {
     const profile = getCurrentProfile()!;
     const ev = state.events.find((e) => e.id === params.eventId);
     const canonicalDepartment = params.department ? normalizeDepartment(params.department) : null;
@@ -1405,14 +1404,12 @@ export const localSandbox = {
     }
 
     return {
-      blind_code: record.blind_code,
       submission: {
         id: record.id,
         event_id: record.event_id,
         submission_round: record.submission_round,
         title: record.title,
         department: record.department,
-        blind_code: record.blind_code,
         status: record.status,
         submission_version: record.submission_version,
         is_locked: record.is_locked,
@@ -1509,7 +1506,7 @@ export const localSandbox = {
     extraFiles?: ExtraFileUploadInput[];
     acknowledged?: boolean;
     onProgress?: (pct: number) => void;
-  }): { submission: ParticipantSubmissionView; blind_code: string } {
+  }): { submission: ParticipantSubmissionView } {
     const profile = getCurrentProfile()!;
     const ev = state.events.find((e) => e.id === params.eventId);
     const canonicalDepartment = params.department ? normalizeDepartment(params.department) : null;
@@ -1571,7 +1568,22 @@ export const localSandbox = {
       extra_files: builtExtraFiles,
     };
     state.submissions.push(record);
-    return { submission: record as unknown as ParticipantSubmissionView, blind_code: code };
+    return {
+      submission: {
+        id: record.id,
+        event_id: record.event_id,
+        submission_round: record.submission_round,
+        title: record.title,
+        department: record.department,
+        status: record.status,
+        submission_version: record.submission_version,
+        is_locked: record.is_locked,
+        drive_file_id: record.drive_file_id,
+        drive_url: record.drive_url,
+        submitted_at: record.submitted_at,
+        reopen_reason: null,
+      },
+    };
   },
 
   uploadLateExtraFiles(params: {
@@ -2472,6 +2484,73 @@ export const localSandbox = {
       }));
   },
 
+  updateDelegateDetails(params: {
+    profileId: string;
+    fullName: string;
+    email: string;
+    phone?: string | null;
+    college?: string | null;
+    department?: string | null;
+    registrations: Array<{
+      eventId: string;
+      active: boolean;
+      teamName?: string | null;
+      teamRole?: string | null;
+    }>;
+  }): void {
+    requireSandboxAdmin();
+    const prof = state.profiles.find((p) => p.id === params.profileId);
+    if (!prof) throw new Error('Delegate profile not found.');
+
+    const cleanEmail = params.email.trim().toLowerCase();
+    const duplicate = state.profiles.find(
+      (p) => p.id !== params.profileId && p.email.toLowerCase() === cleanEmail,
+    );
+    if (duplicate) {
+      throw new Error(`Another profile already uses "${cleanEmail}".`);
+    }
+
+    prof.full_name = params.fullName.trim();
+    prof.email = cleanEmail;
+    prof.phone = params.phone?.trim() || null;
+    prof.college = params.college?.trim() || null;
+    prof.department = params.department?.trim() || null;
+
+    for (const patch of params.registrations) {
+      const existing = state.registrations.find(
+        (r) => r.profile_id === params.profileId && r.event_id === patch.eventId,
+      );
+      if (patch.active) {
+        if (existing) {
+          existing.status = 'active';
+          existing.team_name = patch.teamName?.trim() || null;
+          existing.team_role = patch.teamRole?.trim() || null;
+        } else {
+          state.registrations.push({
+            id: `reg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            event_id: patch.eventId,
+            profile_id: params.profileId,
+            registration_source: 'manual',
+            status: 'active',
+            is_finalist: false,
+            finalist_published: false,
+            finalist_published_at: null,
+            finalist_selected_at: null,
+            finalist_selection_method: null,
+            finalist_note: null,
+            team_id: null,
+            team_name: patch.teamName?.trim() || null,
+            team_role: patch.teamRole?.trim() || null,
+            team_members: null,
+            events: state.events.find((e) => e.id === patch.eventId),
+          });
+        }
+      } else if (existing && existing.status === 'active') {
+        existing.status = 'removed';
+      }
+    }
+  },
+
   getStorageOverview(): StorageOverviewResponse {
     const secretReadiness: StorageOverviewResponse['secretReadiness'] = {};
     for (const n of state.storageOverview.nodes) {
@@ -2530,6 +2609,99 @@ export const localSandbox = {
     if (n) {
       n.is_active = false;
       n.status = 'standby';
+    }
+  },
+
+  registerStorageNode(node: {
+    node_key: string;
+    provider_type: 'google_drive' | 'supabase';
+    node_name: string;
+    project_identifier: string;
+    bucket_or_folder_id: string;
+    capacity_limit_bytes: number;
+    priority: number;
+  }) {
+    requireSandboxAdmin();
+    const cleanKey = node.node_key.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    const created = {
+      id: `node-${Date.now()}`,
+      node_key: cleanKey,
+      provider_type: node.provider_type,
+      node_name: node.node_name.trim(),
+      project_identifier: node.project_identifier.trim(),
+      bucket_or_folder_id: node.bucket_or_folder_id.trim(),
+      capacity_limit_bytes: node.capacity_limit_bytes,
+      used_storage_bytes: 0,
+      priority: node.priority,
+      status: 'standby' as const,
+      is_active: false,
+      last_usage_check: new Date().toISOString(),
+    };
+    state.storageOverview.nodes.push(created);
+    state.storageOverview.logs.unshift({
+      id: `log-${Date.now()}`,
+      storage_node_id: created.id,
+      submission_id: null,
+      action: 'node_registered',
+      bytes_delta: 0,
+      utilization_pct: 0,
+      details: { node_key: cleanKey, node_name: created.node_name },
+      created_at: new Date().toISOString(),
+    });
+  },
+
+  deleteStorageNode(nodeId: string) {
+    requireSandboxAdmin();
+    const n = state.storageOverview.nodes.find((x) => x.id === nodeId);
+    if (!n) throw new Error('Storage node not found');
+    if (n.is_active) {
+      throw new Error('Deactivate this storage node before removing it.');
+    }
+    const fileCount = state.storageOverview.files.filter((f) => f.storage_node_id === nodeId).length;
+    if (fileCount > 0) {
+      throw new Error(
+        `Cannot remove "${n.node_name}" because ${fileCount} stored submission file(s) still reference it.`,
+      );
+    }
+    state.storageOverview.nodes = state.storageOverview.nodes.filter((x) => x.id !== nodeId);
+    state.storageOverview.logs.unshift({
+      id: `log-${Date.now()}`,
+      storage_node_id: null,
+      submission_id: null,
+      action: 'node_deleted',
+      bytes_delta: 0,
+      utilization_pct: null,
+      details: { deleted_node_id: nodeId, node_key: n.node_key, node_name: n.node_name },
+      created_at: new Date().toISOString(),
+    });
+  },
+
+  refreshStorageUsage() {
+    requireSandboxAdmin();
+    const now = new Date().toISOString();
+    for (const n of state.storageOverview.nodes) {
+      n.last_usage_check = now;
+    }
+  },
+
+  updateStorageThresholds(thresholds: {
+    info_threshold_pct: number;
+    warning_threshold_pct: number;
+    recommend_threshold_pct: number;
+    stop_threshold_pct: number;
+  }) {
+    requireSandboxAdmin();
+    state.storageOverview.config = {
+      ...state.storageOverview.config,
+      ...thresholds,
+    };
+  },
+
+  acknowledgeStorageAlert(alertId: string) {
+    requireSandboxAdmin();
+    const alert = state.storageOverview.alerts.find((a) => a.id === alertId);
+    if (alert) {
+      alert.acknowledged = true;
     }
   },
 

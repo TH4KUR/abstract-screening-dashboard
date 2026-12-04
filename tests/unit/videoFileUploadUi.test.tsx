@@ -148,6 +148,10 @@ describe('Direct Video File Upload (video_file) & Preserved Drive Link (video_li
   it('shows dedicated Max Video File Size selector ONLY when video_file is selected in EventManager', async () => {
     const { container } = render(<EventManager />);
 
+    // Create Event form is closed by default until "+ Create New Event" is clicked
+    expect(container.querySelector('form')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Create New Event/i }));
+
     // Default is 'document' -> video size selector must not exist, document size input exists
     expect(screen.queryByText(/Max Video File Size \(Prelims \/ Main\)/i)).not.toBeInTheDocument();
     expect(screen.getByText(/Max File Size \(MB\)/i)).toBeInTheDocument();
