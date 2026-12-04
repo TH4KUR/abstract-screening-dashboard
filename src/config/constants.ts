@@ -4,6 +4,12 @@ export const FINAL_SUBMISSION_WARNING =
 export const FINAL_SUBMISSION_ACK_TEXT =
   'I confirm that this is my final abstract, it contains no personally identifying information about any delegate (such as name, email, phone, or institution), and I understand that it cannot be replaced or edited after submission.';
 
+export const FINALS_ROUND_SUBMISSION_WARNING =
+  'IMPORTANT: This is your final submission for the Finals round. Once submitted, your entry is permanently locked and cannot be edited, replaced, or re-uploaded.';
+
+export const FINALS_ROUND_SUBMISSION_ACK_TEXT =
+  'I confirm that this is my final submission and I understand that it cannot be edited, replaced, or changed after submission.';
+
 export const FINAL_SUBMISSION_CONFIRMATION_MSG =
   'Your final submission has been received successfully. This document is now locked and cannot be modified or replaced. You can view your submitted document from your dashboard.';
 

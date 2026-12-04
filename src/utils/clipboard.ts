@@ -142,12 +142,7 @@ export async function copyRichContent(payload: { html: string; text: string }): 
   await copyPlainText(payload.text);
 }
 
-async function imageElementToPngBlob(url: string): Promise<Blob> {
-  const resp = await fetch(url, { mode: 'cors' });
-  if (!resp.ok) {
-    throw new Error(`Unable to fetch image (${resp.status})`);
-  }
-  const rawBlob = await resp.blob();
+async function rawBlobToPngBlob(rawBlob: Blob): Promise<Blob> {
   if (rawBlob.type === 'image/png') return rawBlob;
 
   const bitmapUrl = URL.createObjectURL(rawBlob);
@@ -175,11 +170,41 @@ async function imageElementToPngBlob(url: string): Promise<Blob> {
   }
 }
 
-export async function copyImageToClipboard(imageUrl: string): Promise<void> {
+async function imageElementToPngBlob(
+  url: string,
+  fallbackFetcher?: () => Promise<Blob>,
+): Promise<Blob> {
+  try {
+    const resp = await fetch(url, { mode: 'cors' });
+    if (!resp.ok) {
+      throw new Error(`Unable to fetch image (${resp.status})`);
+    }
+    return await rawBlobToPngBlob(await resp.blob());
+  } catch (err) {
+    if (fallbackFetcher) {
+      const fallbackBlob = await fallbackFetcher();
+      return await rawBlobToPngBlob(fallbackBlob);
+    }
+    throw err;
+  }
+}
+
+export async function copyPngBlobToClipboard(pngBlob: Blob): Promise<void> {
+  if (!navigator.clipboard || typeof ClipboardItem === 'undefined') {
+    throw new Error('Image clipboard copy is not supported in this browser; please use Download.');
+  }
+  const normalized = await rawBlobToPngBlob(pngBlob);
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': normalized })]);
+}
+
+export async function copyImageToClipboard(
+  imageUrl: string,
+  fallbackFetcher?: () => Promise<Blob>,
+): Promise<void> {
   if (!navigator.clipboard || typeof ClipboardItem === 'undefined') {
     throw new Error('Image clipboard copy is not supported in this browser; please use Download Image.');
   }
-  const pngBlob = await imageElementToPngBlob(imageUrl);
+  const pngBlob = await imageElementToPngBlob(imageUrl, fallbackFetcher);
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
 }
 

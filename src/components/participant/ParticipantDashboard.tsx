@@ -102,34 +102,38 @@ export function ParticipantDashboard() {
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-            {registrations.map((reg: EventRegistration) => {
-              const ev = eventMap.get(reg.event_id) ?? reg.events;
-              if (!ev) return null;
+            {registrations
+              .map((reg: EventRegistration) => ({
+                reg,
+                ev: eventMap.get(reg.event_id) ?? reg.events,
+              }))
+              .filter(
+                (item): item is { reg: EventRegistration; ev: EventRecord } => Boolean(item.ev),
+              )
+              .map(({ reg, ev }, evIdx) => {
+                const prelimSub = findRoundSubmission(ev.id, 'prelims');
+                const prelimLocked =
+                  prelimSub &&
+                  ['final', 'under_evaluation', 'evaluation_completed', 'archived'].includes(
+                    prelimSub.status,
+                  );
+                const prelimShortlistPublished = Boolean(reg.is_finalist && reg.finalist_published);
+                const finalsSub = findRoundSubmission(ev.id, 'finals');
+                const finalsLocked =
+                  finalsSub &&
+                  ['final', 'under_evaluation', 'evaluation_completed', 'archived'].includes(
+                    finalsSub.status,
+                  );
 
-              const prelimSub = findRoundSubmission(ev.id, 'prelims');
-              const prelimLocked =
-                prelimSub &&
-                ['final', 'under_evaluation', 'evaluation_completed', 'archived'].includes(
-                  prelimSub.status,
-                );
-              const prelimShortlistPublished = Boolean(reg.is_finalist && reg.finalist_published);
-              const finalsSub = findRoundSubmission(ev.id, 'finals');
-              const finalsLocked =
-                finalsSub &&
-                ['final', 'under_evaluation', 'evaluation_completed', 'archived'].includes(
-                  finalsSub.status,
-                );
-
-              return (
-                <div
-                  key={reg.id}
-                  style={{
-                    border: '1px solid var(--border)',
-                    borderRadius: '8px',
-                    padding: '18px',
-                    background: 'var(--surface)',
-                  }}
-                >
+                return (
+                  <div
+                    key={reg.id}
+                    className={
+                      evIdx % 2 === 1
+                        ? 'participant-event-card is-alt'
+                        : 'participant-event-card'
+                    }
+                  >
                   <div
                     style={{
                       display: 'flex',

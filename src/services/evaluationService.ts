@@ -7,7 +7,12 @@ import {
   TeamHeadSubmissionItem,
 } from '../types/domain';
 import { CriterionDraftValue } from '../utils/scoring';
-import { getSupabaseClient, invokeEdgeFunction } from './supabaseClient';
+import { RenderedPosterImage } from '../utils/pdfToImages';
+import {
+  getSupabaseClient,
+  invokeEdgeFunction,
+  invokeEdgeFunctionBinary,
+} from './supabaseClient';
 
 export interface JudgeScoreRow {
   evaluation_id: string;
@@ -144,6 +149,42 @@ export async function triggerChroniclesEventBackfill(
     event_id: eventId,
     ...(force ? { force: true } : {}),
   });
+}
+
+export async function fetchChroniclesRenderMedia(
+  submissionId: string,
+): Promise<{
+  bytes: Uint8Array;
+  contentType: string;
+  sandboxImages?: RenderedPosterImage[];
+}> {
+  if (isLocalSandboxActive()) {
+    return {
+      bytes: new Uint8Array(),
+      contentType: 'image/png',
+      sandboxImages: await localSandbox.renderChroniclesPosterPreview(submissionId),
+    };
+  }
+  return await invokeEdgeFunctionBinary('extract-chronicles', {
+    action: 'fetch_chronicles_media',
+    submission_id: submissionId,
+  });
+}
+
+export async function fetchChroniclesAssetBlob(
+  submissionId: string,
+  driveFileId: string,
+): Promise<Blob> {
+  if (isLocalSandboxActive()) {
+    const pages = await localSandbox.renderChroniclesPosterPreview(submissionId);
+    return pages[0]?.pngBlob ?? new Blob([], { type: 'image/png' });
+  }
+  const res = await invokeEdgeFunctionBinary('extract-chronicles', {
+    action: 'fetch_chronicles_media',
+    submission_id: submissionId,
+    asset_file_id: driveFileId,
+  });
+  return new Blob([res.bytes.slice()], { type: res.contentType || 'image/png' });
 }
 
 export async function adminEditEvaluation(params: {

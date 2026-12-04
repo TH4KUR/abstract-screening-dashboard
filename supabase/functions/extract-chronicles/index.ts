@@ -11,6 +11,26 @@ const DRIVE_OBJECT_ID_REGEX = /^[a-zA-Z0-9_-]{5,128}$/;
 const MAX_BACKFILL_BATCH = 20;
 const CURRENT_EXTRACTION_VERSION = 2;
 
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+};
+
+const OFFICE_MIME_BY_EXT: Record<string, string> = {
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+
+function getFileExtensionLower(name: string): string {
+  const lower = name.toLowerCase().trim();
+  const dot = lower.lastIndexOf('.');
+  return dot >= 0 ? lower.slice(dot) : '';
+}
+
 interface SubmissionFileWithContext {
   id: string;
   submission_id: string;
@@ -190,13 +210,156 @@ Deno.serve(async (req) => {
     }
 
     const body = (await req.json()) as {
+      action?: 'extract' | 'fetch_chronicles_media';
       submission_id?: string;
       event_id?: string;
+      asset_file_id?: string;
       force?: boolean;
     };
+    const action = body.action ?? 'extract';
     const submissionId = (body.submission_id ?? '').trim();
     const eventId = (body.event_id ?? '').trim();
+    const assetFileId = (body.asset_file_id ?? '').trim();
     const force = Boolean(body.force);
+
+    if (action === 'fetch_chronicles_media') {
+      if (!submissionId) {
+        throw new HttpError('submission_id is required', 400, 'INVALID_INPUT');
+      }
+      const { data: fileRow, error: fileErr } = await adminClient
+        .from('submission_files')
+        .select('*, submissions!inner(*, events!inner(*)), storage_nodes!inner(*)')
+        .eq('submission_id', submissionId)
+        .eq('file_slot', 'primary')
+        .eq('is_current', true)
+        .maybeSingle();
+
+      if (fileErr || !fileRow) {
+        throw new HttpError('Submission file not found', 404, 'NOT_FOUND');
+      }
+
+      const rec = fileRow as unknown as SubmissionFileWithContext & {
+        extracted_media?: Array<{ driveFileId?: string; mimeType?: string }> | null;
+        submissions: SubmissionFileWithContext['submissions'] & {
+          participant_id: string;
+          events: SubmissionFileWithContext['submissions']['events'] & {
+            expose_in_chronicles?: boolean;
+          };
+        };
+      };
+
+      if (!rec.submissions.events.expose_in_chronicles) {
+        throw new HttpError(
+          'Kakatiya Chronicles access is not enabled for this event',
+          403,
+          'CHRONICLES_DISABLED',
+        );
+      }
+
+      const { data: reg } = await adminClient
+        .from('event_registrations')
+        .select('is_finalist')
+        .eq('event_id', rec.submissions.event_id)
+        .eq('profile_id', rec.submissions.participant_id)
+        .eq('status', 'active')
+        .maybeSingle();
+
+      if (!reg?.is_finalist) {
+        throw new HttpError(
+          'Only shortlisted finalist submissions are accessible in Kakatiya Chronicles',
+          403,
+          'NOT_FINALIST',
+        );
+      }
+
+      const node = rec.storage_nodes;
+      const keyUpper = node.node_key.toUpperCase();
+      const refreshToken = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_REFRESH_TOKEN`);
+      if (!refreshToken) {
+        throw new Error(`Missing Drive refresh token for ${node.node_key}`);
+      }
+      const driveClient = new GoogleDriveClient(refreshToken);
+
+      if (assetFileId) {
+        if (!DRIVE_OBJECT_ID_REGEX.test(assetFileId)) {
+          throw new HttpError('Invalid Drive asset identifier', 400, 'INVALID_FILE_ID');
+        }
+        const mediaList = Array.isArray(rec.extracted_media) ? rec.extracted_media : [];
+        const matchedAsset = mediaList.find((m) => m.driveFileId === assetFileId);
+        if (!matchedAsset && assetFileId !== rec.object_path_or_file_id.trim()) {
+          throw new HttpError('Asset does not belong to this submission', 403, 'FORBIDDEN');
+        }
+        const assetBytes = await driveClient.downloadFileBytes(assetFileId);
+        return new Response(new Uint8Array(assetBytes), {
+          status: 200,
+          headers: {
+            ...getCorsHeaders(req),
+            'Content-Type': matchedAsset?.mimeType || 'image/png',
+            'Cache-Control': 'private, max-age=300',
+          },
+        });
+      }
+
+      const primaryId = String(rec.object_path_or_file_id ?? '').trim();
+      if (!DRIVE_OBJECT_ID_REGEX.test(primaryId)) {
+        throw new HttpError('Invalid stored Drive file identifier', 400, 'INVALID_FILE_ID');
+      }
+
+      const rawBytes = await driveClient.downloadFileBytes(primaryId);
+      const ext = getFileExtensionLower(rec.original_filename);
+
+      if (ext === '.pdf') {
+        return new Response(new Uint8Array(rawBytes), {
+          status: 200,
+          headers: {
+            ...getCorsHeaders(req),
+            'Content-Type': 'application/pdf',
+            'Cache-Control': 'private, max-age=300',
+          },
+        });
+      }
+
+      const imgMime = IMAGE_MIME_BY_EXT[ext];
+      if (imgMime) {
+        return new Response(new Uint8Array(rawBytes), {
+          status: 200,
+          headers: {
+            ...getCorsHeaders(req),
+            'Content-Type': imgMime,
+            'Cache-Control': 'private, max-age=300',
+          },
+        });
+      }
+
+      const officeMime = OFFICE_MIME_BY_EXT[ext];
+      if (officeMime) {
+        const envFolderId = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_FOLDER_ID`);
+        const rootFolderId =
+          envFolderId && envFolderId.trim().length > 0
+            ? envFolderId.trim()
+            : node.bucket_or_folder_id;
+        const pdfBytes = await driveClient.exportOfficeFileToPdfBytes(
+          rootFolderId,
+          `${rec.submissions.blind_code}_${rec.submission_id}`,
+          officeMime,
+          rawBytes,
+        );
+        return new Response(new Uint8Array(pdfBytes), {
+          status: 200,
+          headers: {
+            ...getCorsHeaders(req),
+            'Content-Type': 'application/pdf',
+            'Cache-Control': 'private, max-age=300',
+          },
+        });
+      }
+
+      throw new HttpError(
+        `Unsupported file format (${ext || 'unknown'}) for image rendering`,
+        400,
+        'UNSUPPORTED_FORMAT',
+      );
+    }
 
     if (!submissionId && !eventId) {
       throw new HttpError('submission_id or event_id is required', 400, 'INVALID_INPUT');

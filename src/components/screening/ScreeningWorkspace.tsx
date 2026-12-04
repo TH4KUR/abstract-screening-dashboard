@@ -797,7 +797,7 @@ export function ScreeningWorkspace() {
                               justifyContent: 'space-between',
                               fontSize: '12px',
                               padding: '3px 0',
-                              borderBottom: '1px dashed #eee',
+                              borderBottom: '1px dashed var(--border-hairline)',
                             }}
                           >
                             <span>{c.name}</span>

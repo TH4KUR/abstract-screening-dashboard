@@ -131,7 +131,9 @@ Deno.serve(async (req) => {
       throw new HttpError('Only published shortlisted finalists can submit to Finals', 403, 'NOT_FINALIST');
     }
 
-    const validatedExtraItems = await extractAndValidateExtraUploads(formData, event);
+    const validatedExtraItems = await extractAndValidateExtraUploads(formData, event, {
+      submissionRound,
+    });
     const extraTotalIncomingBytes = validatedExtraItems.reduce(
       (sum, item) => sum + item.bytes.length,
       0,

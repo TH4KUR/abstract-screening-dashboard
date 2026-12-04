@@ -142,7 +142,9 @@ Deno.serve(async (req) => {
       maxBytes,
     );
 
-    const validatedExtraItems = await extractAndValidateExtraUploads(formData, event);
+    const validatedExtraItems = await extractAndValidateExtraUploads(formData, event, {
+      submissionRound,
+    });
     const extraTotalIncomingBytes = validatedExtraItems.reduce(
       (sum, item) => sum + item.bytes.length,
       0,

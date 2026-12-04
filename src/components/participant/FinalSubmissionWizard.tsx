@@ -3,6 +3,8 @@ import { AlertTriangle, CheckCircle2, FileText, Video } from 'lucide-react';
 import {
   FINAL_SUBMISSION_ACK_TEXT,
   FINAL_SUBMISSION_WARNING,
+  FINALS_ROUND_SUBMISSION_ACK_TEXT,
+  FINALS_ROUND_SUBMISSION_WARNING,
 } from '../../config/constants';
 import {
   buildAcceptAttribute,
@@ -75,7 +77,7 @@ export function FinalSubmissionWizard({
   const [submitting, setSubmitting] = useState(false);
   const [uploadProgressPct, setUploadProgressPct] = useState<number | null>(null);
 
-  const extraSlots = resolveEventExtraUploadSlots(event);
+  const extraSlots = resolveEventExtraUploadSlots(event, submissionRound);
 
   const deadlinePassed = deadline ? Date.now() > new Date(deadline).getTime() : false;
 
@@ -246,7 +248,7 @@ export function FinalSubmissionWizard({
 
       <div className="alert warning" style={{ display: 'flex', gap: '10px', alignItems: 'flex-start' }}>
         <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
-        <div>{FINAL_SUBMISSION_WARNING}</div>
+        <div>{isFinals ? FINALS_ROUND_SUBMISSION_WARNING : FINAL_SUBMISSION_WARNING}</div>
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -307,8 +309,9 @@ export function FinalSubmissionWizard({
             ))}
           </select>
           <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
-            Standardized canonical department name stored in the database and displayed to Judges
-            with your Blind ID (personal details remain blinded).
+            {isFinals
+              ? 'Standardized canonical department name stored with your Finals submission.'
+              : 'Standardized canonical department name stored in the database and displayed to Judges with your Blind ID (personal details remain blinded).'}
           </div>
         </div>
 
@@ -328,8 +331,9 @@ export function FinalSubmissionWizard({
               disabled={deadlinePassed || submitting}
             />
             <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
-              For blinded judging, avoid including your name, email, or institution inside the
-              document body.
+              {isFinals
+                ? `Accepted formats: ${acceptedExts.join(', ')} • Max size: ${formatBytes(maxBytes)}. Participant and team details may be included in your Finals submission.`
+                : 'For blinded judging, avoid including your name, email, or institution inside the document body.'}
             </div>
           </div>
         ) : subType === 'video_file' ? (
@@ -348,8 +352,10 @@ export function FinalSubmissionWizard({
               disabled={deadlinePassed || submitting}
             />
             <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
-              Accepted formats: {acceptedExts.join(', ')} • Max size: {formatBytes(maxBytes)}. Your
-              video is uploaded directly to the event Drive folder with blinded access.
+              Accepted formats: {acceptedExts.join(', ')} • Max size: {formatBytes(maxBytes)}.{' '}
+              {isFinals
+                ? 'Your video is uploaded directly to the event Drive folder.'
+                : 'Your video is uploaded directly to the event Drive folder with blinded access.'}
             </div>
             {submitting && uploadProgressPct !== null && (
               <div style={{ marginTop: '8px' }}>
@@ -442,7 +448,7 @@ export function FinalSubmissionWizard({
             disabled={deadlinePassed || submitting}
             style={{ marginTop: '3px' }}
           />
-          <span>{FINAL_SUBMISSION_ACK_TEXT}</span>
+          <span>{isFinals ? FINALS_ROUND_SUBMISSION_ACK_TEXT : FINAL_SUBMISSION_ACK_TEXT}</span>
         </label>
 
         {validationError && (
@@ -473,7 +479,11 @@ export function FinalSubmissionWizard({
       <ConfirmModal
         open={confirmOpen}
         title="Confirm Final Submission"
-        description={`You are about to submit "${abstractTitle.trim()}" for ${event.name} (${isFinals ? 'Finals' : 'Prelims'}). Once submitted, this document is permanently locked and cannot be replaced or edited. By confirming, you also declare that the abstract contains no personally identifying information about any delegate.`}
+        description={
+          isFinals
+            ? `You are about to submit "${abstractTitle.trim() || 'your Finals entry'}" for ${event.name} (Finals). Once submitted, this entry is permanently locked and cannot be edited, replaced, or changed.`
+            : `You are about to submit "${abstractTitle.trim() || 'your entry'}" for ${event.name} (Prelims). Once submitted, this document is permanently locked and cannot be replaced or edited. By confirming, you also declare that the abstract contains no personally identifying information about any delegate.`
+        }
         confirmLabel={submitting ? 'Submitting...' : 'Yes, Submit Final Entry'}
         variant="primary"
         busy={submitting}

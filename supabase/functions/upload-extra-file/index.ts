@@ -71,6 +71,7 @@ Deno.serve(async (req) => {
 
     const validatedExtraItems = await extractAndValidateExtraUploads(formData, event, {
       enforceRequired: false,
+      submissionRound: sub.submission_round as 'prelims' | 'finals',
     });
     if (validatedExtraItems.length === 0) {
       throw new HttpError('Please choose at least one additional file to upload.', 400, 'FILE_REQUIRED');

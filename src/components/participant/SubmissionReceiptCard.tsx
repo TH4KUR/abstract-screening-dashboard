@@ -39,7 +39,7 @@ export function SubmissionReceiptCard({
       .filter((h): h is string => Boolean(h)),
   );
 
-  const remainingSlots = resolveEventExtraUploadSlots(event).filter(
+  const remainingSlots = resolveEventExtraUploadSlots(event, submission.submission_round).filter(
     (slot) => !uploadedKeys.has(slot.id) && !uploadedHeadings.has(slot.heading.toLowerCase()),
   );
 
@@ -105,7 +105,8 @@ export function SubmissionReceiptCard({
         marginTop: '14px',
         padding: '16px',
         borderRadius: '8px',
-        background: '#f7fbf9',
+        background: 'var(--success-card-bg)',
+        color: 'var(--text)',
         border: '1px solid var(--success-border)',
       }}
     >

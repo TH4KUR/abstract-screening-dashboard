@@ -1,12 +1,15 @@
 :root {
+  color-scheme: light;
   /* KDE Plasma Breeze Light + #1f7e8c / #32b8c6 brand palette */
   --primary: #1f7e8c;
   --primary-hover: #17626d;
   --primary-light: #32b8c6;
+  --primary-ink: #17626d;
   --primary-soft: rgba(31, 126, 140, 0.1);
   --background: #eff2f5;
   --surface: #ffffff;
   --surface-subtle: #f6f8fa;
+  --event-card-alt: #eef4f8;
   --surface-elevated: rgba(255, 255, 255, 0.9);
   --text: #1c2e38;
   --text-muted: #566873;
@@ -24,6 +27,7 @@
   --chart-tooltip-border: #d5dde3;
   --success: #2ecc71;
   --success-bg: rgba(39, 174, 96, 0.13);
+  --success-card-bg: #f4fbf7;
   --success-text: #146438;
   --success-border: rgba(39, 174, 96, 0.3);
   --error: #c0392b;
@@ -51,14 +55,17 @@
 }
 
 :root[data-theme='dark'] {
+  color-scheme: dark;
   /* KDE Plasma Breeze Dark */
   --primary: #299ead;
   --primary-hover: #32b8c6;
   --primary-light: #4cd4e2;
+  --primary-ink: #5ce1ef;
   --primary-soft: rgba(50, 184, 198, 0.15);
   --background: #171c21;
   --surface: #20272e;
   --surface-subtle: #1b2228;
+  --event-card-alt: #252e37;
   --surface-elevated: rgba(36, 44, 52, 0.92);
   --text: #eff0f1;
   --text-muted: #9da8b3;
@@ -76,6 +83,7 @@
   --chart-tooltip-border: #3a4652;
   --success: #2ecc71;
   --success-bg: rgba(46, 204, 113, 0.16);
+  --success-card-bg: #182b23;
   --success-text: #6ee7a0;
   --success-border: rgba(46, 204, 113, 0.34);
   --error: #e74c3c;

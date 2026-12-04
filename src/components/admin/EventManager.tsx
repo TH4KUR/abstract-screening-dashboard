@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Eye, EyeOff, ListChecks, Plus, Trash2, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Eye,
+  EyeOff,
+  FileText,
+  Image as ImageIcon,
+  ListChecks,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useEventContext } from '../../hooks/useEventContext';
 import {
   fetchActiveRubric,
@@ -20,6 +31,7 @@ import {
   VIDEO_MAX_SIZE_PRESETS_MB,
 } from '../../config/fileTypes';
 import {
+  ChroniclesDisplayMode,
   CriterionType,
   EventRecord,
   EventRoundMode,
@@ -133,6 +145,9 @@ export function EventManager({ onNavigateTab }: EventManagerProps) {
   const [submissionType, setSubmissionType] = useState<SubmissionType>('document');
   const [previewMode, setPreviewMode] = useState<PreviewMode>('drive_preview');
   const [exposeInChronicles, setExposeInChronicles] = useState(false);
+  const [chroniclesDisplayMode, setChroniclesDisplayMode] =
+    useState<ChroniclesDisplayMode>('structured_text');
+  const [chroniclesRound, setChroniclesRound] = useState<SubmissionRound>('prelims');
   const [requiresTitle, setRequiresTitle] = useState(true);
   const [requiresDepartment, setRequiresDepartment] = useState(true);
   const [maxMb, setMaxMb] = useState(5);
@@ -216,6 +231,8 @@ export function EventManager({ onNavigateTab }: EventManagerProps) {
     setSubmissionType(ev.submission_type);
     setPreviewMode(ev.preview_mode);
     setExposeInChronicles(Boolean(ev.expose_in_chronicles));
+    setChroniclesDisplayMode(ev.chronicles_display_mode ?? 'structured_text');
+    setChroniclesRound(ev.chronicles_round ?? 'prelims');
     setRequiresTitle(ev.requires_abstract_title);
     setRequiresDepartment(ev.requires_department !== false);
     setMaxMb(Math.round((ev.max_file_size_bytes / (1024 * 1024)) * 100) / 100);
@@ -279,6 +296,8 @@ export function EventManager({ onNavigateTab }: EventManagerProps) {
     setSubmissionType('document');
     setPreviewMode('drive_preview');
     setExposeInChronicles(false);
+    setChroniclesDisplayMode('structured_text');
+    setChroniclesRound('prelims');
     setRequiresTitle(true);
     setRequiresDepartment(true);
     setMaxMb(5);
@@ -328,6 +347,8 @@ export function EventManager({ onNavigateTab }: EventManagerProps) {
         description: null,
         required: false,
         judges_can_view: true,
+        include_in_prelims: true,
+        include_in_finals: true,
         accepted_extensions: ALL_EXTENDED_FILE_EXTENSIONS,
         max_file_size_bytes: 10 * 1024 * 1024,
       },
@@ -381,11 +402,21 @@ export function EventManager({ onNavigateTab }: EventManagerProps) {
         if (!slot.accepted_extensions || slot.accepted_extensions.length === 0) {
           throw new Error(`Select at least one accepted file format for "${heading}".`);
         }
+        const includeInPrelims = slot.include_in_prelims !== false;
+        const includeInFinals = slot.include_in_finals !== false;
+        if (roundMode === 'prelims_and_finals' && !includeInPrelims && !includeInFinals) {
+          throw new Error(`Select Prelims, Finals, or both for "${heading}".`);
+        }
+        if (roundMode === 'single_round' && !includeInPrelims) {
+          throw new Error(`Additional upload "${heading}" must be enabled for the Prelims / Main round.`);
+        }
         return {
           ...slot,
           id: slot.id?.trim() || `slot-${idx + 1}`,
           heading,
           description: slot.description?.trim() || null,
+          include_in_prelims: includeInPrelims,
+          include_in_finals: includeInFinals,
           max_file_size_bytes: Math.max(1024 * 1024, Math.round(slot.max_file_size_bytes || 10 * 1024 * 1024)),
         };
       });
@@ -408,6 +439,8 @@ export function EventManager({ onNavigateTab }: EventManagerProps) {
         submission_type: submissionType,
         preview_mode: previewMode,
         expose_in_chronicles: exposeInChronicles,
+        chronicles_display_mode: chroniclesDisplayMode,
+        chronicles_round: roundMode === 'prelims_and_finals' ? chroniclesRound : 'prelims',
         requires_abstract_title: requiresTitle,
         requires_department: requiresDepartment,
         accepted_extensions: submissionType === 'video_link' ? [] : acceptedExtensions,
@@ -435,7 +468,7 @@ export function EventManager({ onNavigateTab }: EventManagerProps) {
       });
 
       const backfill =
-        exposeInChronicles || previewMode === 'structured_copy'
+        (exposeInChronicles && chroniclesDisplayMode !== 'image') || previewMode === 'structured_copy'
           ? await runEventChroniclesBackfill(savedEvent.id)
           : { extractedTotal: 0, error: null };
 
@@ -610,45 +643,133 @@ export function EventManager({ onNavigateTab }: EventManagerProps) {
                       </div>
                     </td>
                     <td>
-                      {ev.submission_type === 'document' ? (
-                        <button
-                          type="button"
-                          aria-label={
-                            ev.expose_in_chronicles
-                              ? 'Enabled (Click to Hide)'
-                              : 'Hidden (Click to Show)'
-                          }
-                          title={
-                            ev.expose_in_chronicles
-                              ? 'Enabled in Chronicles (Click to Hide)'
-                              : 'Hidden from Chronicles (Click to Show)'
-                          }
-                          className={`btn btn-sm ${ev.expose_in_chronicles ? 'btn-primary' : ''}`}
-                          onClick={async () => {
-                            const enabling = !ev.expose_in_chronicles;
-                            await upsertEvent({
-                              id: ev.id,
-                              expose_in_chronicles: enabling,
-                            });
-                            if (enabling) {
-                              const backfill = await runEventChroniclesBackfill(ev.id);
-                              if (backfill.extractedTotal > 0) {
-                                setMsg({
-                                  text: `Enabled Chronicles for "${ev.name}" and extracted ${backfill.extractedTotal} existing submission(s).`,
-                                  type: 'success',
-                                });
-                              } else if (backfill.error) {
-                                setMsg({
-                                  text: `Enabled Chronicles for "${ev.name}". Note: ${backfill.error}`,
-                                  type: 'success',
-                                });
+                      {ev.submission_type === 'document' ||
+                      (ev.round_mode === 'prelims_and_finals' &&
+                        ev.finals_submission_type === 'document') ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'flex-start' }}>
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                            <button
+                              type="button"
+                              aria-label={
+                                ev.expose_in_chronicles
+                                  ? 'Enabled (Click to Hide)'
+                                  : 'Hidden (Click to Show)'
                               }
-                            }
-                            await refreshEvents();
-                          }}
-                        >
-                          {ev.expose_in_chronicles ? 'Enabled' : 'Hidden'}
-                        </button>
+                              title={
+                                ev.expose_in_chronicles
+                                  ? 'Enabled in Chronicles (Click to Hide)'
+                                  : 'Hidden from Chronicles (Click to Show)'
+                              }
+                              className={`btn btn-sm ${ev.expose_in_chronicles ? 'btn-primary' : ''}`}
+                              onClick={async () => {
+                                const enabling = !ev.expose_in_chronicles;
+                                await upsertEvent({
+                                  id: ev.id,
+                                  expose_in_chronicles: enabling,
+                                });
+                                if (enabling && ev.chronicles_display_mode !== 'image') {
+                                  const backfill = await runEventChroniclesBackfill(ev.id);
+                                  if (backfill.extractedTotal > 0) {
+                                    setMsg({
+                                      text: `Enabled Chronicles for "${ev.name}" and extracted ${backfill.extractedTotal} existing submission(s).`,
+                                      type: 'success',
+                                    });
+                                  } else if (backfill.error) {
+                                    setMsg({
+                                      text: `Enabled Chronicles for "${ev.name}". Note: ${backfill.error}`,
+                                      type: 'success',
+                                    });
+                                  }
+                                }
+                                await refreshEvents();
+                              }}
+                            >
+                              {ev.expose_in_chronicles ? 'Enabled' : 'Hidden'}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Chronicles display mode for ${ev.name}`}
+                              aria-pressed={ev.chronicles_display_mode === 'image'}
+                              title={
+                                ev.chronicles_display_mode === 'image'
+                                  ? 'Displaying PDFs / submissions as high-res copy-paste images in Kakatiya Chronicles (Click for Text + Media)'
+                                  : 'Displaying extracted paragraphs & lists in Kakatiya Chronicles (Click to switch to High-Res Image Mode)'
+                              }
+                              className={`btn btn-sm ${ev.chronicles_display_mode === 'image' ? 'btn-primary' : ''}`}
+                              onClick={async () => {
+                                const nextMode: ChroniclesDisplayMode =
+                                  ev.chronicles_display_mode === 'image' ? 'structured_text' : 'image';
+                                await upsertEvent({
+                                  id: ev.id,
+                                  chronicles_display_mode: nextMode,
+                                });
+                                setMsg({
+                                  text: `Kakatiya Chronicles display for "${ev.name}" set to ${
+                                    nextMode === 'image'
+                                      ? 'High-Res Copy-Paste Images'
+                                      : 'Structured Text & Figures'
+                                  }.`,
+                                  type: 'success',
+                                });
+                                await refreshEvents();
+                              }}
+                            >
+                              {ev.chronicles_display_mode === 'image' ? (
+                                <>
+                                  <ImageIcon size={13} aria-hidden="true" /> Mode: Image
+                                </>
+                              ) : (
+                                <>
+                                  <FileText size={13} aria-hidden="true" /> Mode: Text
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          {ev.round_mode === 'prelims_and_finals' && (
+                            <div
+                              className="plasma-subtabs"
+                              role="group"
+                              aria-label={`Chronicles round for ${ev.name}`}
+                            >
+                              <button
+                                type="button"
+                                className={`plasma-subtab ${
+                                  (ev.chronicles_round ?? 'prelims') === 'prelims' ? 'active' : ''
+                                }`}
+                                aria-pressed={(ev.chronicles_round ?? 'prelims') === 'prelims'}
+                                onClick={async () => {
+                                  if ((ev.chronicles_round ?? 'prelims') === 'prelims') return;
+                                  await upsertEvent({ id: ev.id, chronicles_round: 'prelims' });
+                                  setMsg({
+                                    text: `Kakatiya Chronicles for "${ev.name}" now displays Prelims submissions.`,
+                                    type: 'success',
+                                  });
+                                  await refreshEvents();
+                                }}
+                              >
+                                Prelims
+                              </button>
+                              <button
+                                type="button"
+                                className={`plasma-subtab ${
+                                  ev.chronicles_round === 'finals' ? 'active' : ''
+                                }`}
+                                aria-pressed={ev.chronicles_round === 'finals'}
+                                onClick={async () => {
+                                  if (ev.chronicles_round === 'finals') return;
+                                  await upsertEvent({ id: ev.id, chronicles_round: 'finals' });
+                                  setMsg({
+                                    text: `Kakatiya Chronicles for "${ev.name}" now displays Finals submissions.`,
+                                    type: 'success',
+                                  });
+                                  await refreshEvents();
+                                }}
+                              >
+                                Finals
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       ) : (
                         <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
                           N/A (Video)
@@ -731,8 +852,11 @@ export function EventManager({ onNavigateTab }: EventManagerProps) {
             <input className="input" value={slug} onChange={(e) => setSlug(e.target.value)} />
           </div>
           <div>
-            <label className="field-label">Round Mode</label>
+            <label className="field-label" htmlFor="event-round-mode">
+              Round Mode
+            </label>
             <select
+              id="event-round-mode"
               className="select"
               value={roundMode}
               onChange={(e) => setRoundMode(e.target.value as EventRoundMode)}
@@ -1068,6 +1192,56 @@ export function EventManager({ onNavigateTab }: EventManagerProps) {
                       </label>
                     </div>
 
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '14px',
+                        flexWrap: 'wrap',
+                        padding: '8px 10px',
+                        borderRadius: '6px',
+                        border: '1px solid var(--border)',
+                        background: 'var(--surface-subtle)',
+                        fontSize: '12.5px',
+                      }}
+                    >
+                      <strong style={{ color: 'var(--text)' }}>Include in Rounds (#{idx + 1}):</strong>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={slot.include_in_prelims !== false}
+                          onChange={(e) =>
+                            updateExtraUploadSlot(idx, { include_in_prelims: e.target.checked })
+                          }
+                        />
+                        <span>{roundMode === 'prelims_and_finals' ? 'Prelims' : 'Prelims / Main'}</span>
+                      </label>
+                      <label
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          cursor: roundMode === 'prelims_and_finals' ? 'pointer' : 'not-allowed',
+                          opacity: roundMode === 'prelims_and_finals' ? 1 : 0.6,
+                        }}
+                        title={
+                          roundMode === 'prelims_and_finals'
+                            ? 'Include this additional upload option in the Finals submission form'
+                            : 'Switch Round Mode to Prelims + Finals to enable Finals-specific slots'
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          checked={slot.include_in_finals !== false}
+                          disabled={roundMode !== 'prelims_and_finals'}
+                          onChange={(e) =>
+                            updateExtraUploadSlot(idx, { include_in_finals: e.target.checked })
+                          }
+                        />
+                        <span>Finals</span>
+                      </label>
+                    </div>
+
                     <div>
                       <label className="field-label" htmlFor={`extra-upload-description-${slot.id}`}>
                         Description / Instructions (#{idx + 1})
@@ -1115,6 +1289,39 @@ export function EventManager({ onNavigateTab }: EventManagerProps) {
             />
             Display Submissions in Kakatiya Chronicles
           </label>
+          <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <input
+              type="checkbox"
+              checked={chroniclesDisplayMode === 'image'}
+              onChange={(e) =>
+                setChroniclesDisplayMode(e.target.checked ? 'image' : 'structured_text')
+              }
+            />
+            Display Submissions as High-Res Images in Kakatiya Chronicles
+          </label>
+          {roundMode === 'prelims_and_finals' && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+              <span style={{ fontWeight: 600 }}>Chronicles Round:</span>
+              <div className="plasma-subtabs" role="group" aria-label="Default Kakatiya Chronicles Round">
+                <button
+                  type="button"
+                  className={`plasma-subtab ${chroniclesRound === 'prelims' ? 'active' : ''}`}
+                  aria-pressed={chroniclesRound === 'prelims'}
+                  onClick={() => setChroniclesRound('prelims')}
+                >
+                  Prelims
+                </button>
+                <button
+                  type="button"
+                  className={`plasma-subtab ${chroniclesRound === 'finals' ? 'active' : ''}`}
+                  aria-pressed={chroniclesRound === 'finals'}
+                  onClick={() => setChroniclesRound('finals')}
+                >
+                  Finals
+                </button>
+              </div>
+            </div>
+          )}
           <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
             <input
               type="checkbox"

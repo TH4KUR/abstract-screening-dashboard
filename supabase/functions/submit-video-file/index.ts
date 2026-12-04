@@ -394,7 +394,9 @@ Deno.serve(async (req) => {
         throw new HttpError('Storage provider cannot finalize resumable uploads', 500, 'PROVIDER_ERROR');
       }
 
-      const validatedExtraItems = await extractAndValidateExtraUploads(formData, event);
+      const validatedExtraItems = await extractAndValidateExtraUploads(formData, event, {
+        submissionRound: sub.submission_round as 'prelims' | 'finals',
+      });
       const finalizedVideo = await provider.finalizeResumableBlindUpload(driveFileId);
 
       if (!finalizedVideo.parents.includes(folderId)) {
