@@ -128,7 +128,8 @@ Deno.serve(async (req) => {
     let blindCode: string;
     let version = 1;
     if (existing) {
-      if (!['final', 'under_evaluation', 'evaluation_completed', 'archived'].includes(existing.status)) {
+      // a resend replaces files only before judging starts or after an explicit archive; a scored submission is not overwritten
+      if (!['final', 'archived'].includes(existing.status)) {
         throw new KritiHttpError('A submission for this reference is already being processed', 409, 'IN_PROGRESS');
       }
       blindCode = existing.blind_code ?? (await generateUniqueEventBlindCode(adminClient, event.id));
