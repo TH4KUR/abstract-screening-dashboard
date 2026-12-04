@@ -132,6 +132,9 @@ export function titleFor(payload: Pick<IngestPayload, 'title'>, blindCode = ''):
   return blindCode ? `Submission ${blindCode}` : 'Untitled submission';
 }
 
+/** Whether a resend may replace an existing submission's files: only before judging starts, or after an archive. */
+export const canReplaceSubmission = (status: string): boolean => status === 'final' || status === 'archived';
+
 /** Shortlist truth: is_finalist && finalist_published. evaluation_completed alone never means shortlisted. */
 export function exportStatusFor(input: {
   isFinalist: boolean;

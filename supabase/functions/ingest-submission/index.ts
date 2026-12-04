@@ -11,6 +11,7 @@ import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts'
 import { validateDocumentBytes } from '../_shared/fileMagic.ts';
 import { verifyHmac } from '../_shared/hmac.ts';
 import {
+  canReplaceSubmission,
   KritiHttpError,
   parseIngestPayload,
   structuredContentFor,
@@ -129,7 +130,7 @@ Deno.serve(async (req) => {
     let version = 1;
     if (existing) {
       // a resend replaces files only before judging starts or after an explicit archive; a scored submission is not overwritten
-      if (!['final', 'archived'].includes(existing.status)) {
+      if (!canReplaceSubmission(existing.status)) {
         throw new KritiHttpError('A submission for this reference is already being processed', 409, 'IN_PROGRESS');
       }
       blindCode = existing.blind_code ?? (await generateUniqueEventBlindCode(adminClient, event.id));

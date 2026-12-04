@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  canReplaceSubmission,
   exportStatusFor,
   KritiHttpError,
   parseIngestPayload,
@@ -74,6 +75,16 @@ describe('titleFor', () => {
   it('uses the given title, else the blind code', () => {
     expect(titleFor({ title: 'A rare case' })).toBe('A rare case');
     expect(titleFor({ title: '   ' }, 'K7Q2M')).toBe('Submission K7Q2M');
+  });
+});
+
+describe('canReplaceSubmission', () => {
+  it('allows a resend only for a final or archived row, never while judging', () => {
+    expect(canReplaceSubmission('final')).toBe(true);
+    expect(canReplaceSubmission('archived')).toBe(true);
+    for (const s of ['under_evaluation', 'evaluation_completed', 'uploading', 'draft', 'administratively_reopened']) {
+      expect(canReplaceSubmission(s)).toBe(false);
+    }
   });
 });
 
