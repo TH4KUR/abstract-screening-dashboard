@@ -94,8 +94,11 @@ Answers `{ "ok": true, "results": [{ "external_ref": "…", "event_key": "…", 
 2. Set `KRITI_INGEST_SECRET` (the same value goes in the KRITI site's Vercel env as `SCREENING_SHARED_SECRET`).
 3. For Drive videos, set `KRITI_DRIVE_FOLDER_ID` to the KRITI site's `STORAGE_NODE_A_DRIVE_FOLDER_ID` (the folder its
    per-event upload folders live in). Set `KRITI_DRIVE_NODE_KEY` only if that Drive account is not `node_a`.
-4. Deploy the two functions.
+4. Deploy the two functions: `npx supabase functions deploy ingest-submission export-results`. Both have
+   `verify_jwt = false` in `supabase/config.toml`, because KRITI signs each call with the HMAC instead of a JWT.
 5. Create the events here with slugs matching KRITI's event keys, set their preview mode to `structured_copy` for
    text-only abstracts, and set `accepted_extensions` / size limits to accept what KRITI sends (PDF, DOCX, PPTX, MP4),
-   including the video limits for the video events (Debate, Hackathon).
+   including the video limits for the video events. KRITI accepts videos up to 200 MB (MB = 1024 × 1024 bytes on
+   both sides), so set **Debate** `video_max_file_size_bytes` (prelims) and **Hackathon**
+   `finals_video_max_file_size_bytes` to 200 MB. Left unset, the ingest allows 100 MB and refuses a larger video.
 6. Add judges (`event_roles`) with the Google accounts they will sign in with, and the rubric per event.
