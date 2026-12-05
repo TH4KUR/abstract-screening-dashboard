@@ -3,7 +3,8 @@
 // This is the only function that runs without a Supabase JWT (verify_jwt = false in supabase/config.toml). It checks
 // an HMAC shared secret on the raw body before parsing anything, then writes through the service role. It never trusts
 // the caller's claims about a file: the bytes are downloaded, validated by magic bytes and size, and stored on a node
-// the router picks. A resend for the same (external_source, external_ref) replaces the files and bumps the version; it
+// the router picks. A Drive video (drive_file_id) is the exception: KRITI uploads it into Node A's own Drive, so it is
+// checked from Drive's metadata (KRITI upload folder, size, format) and copied inside Drive, never downloaded. A resend for the same (external_source, external_ref) replaces the files and bumps the version; it
 // never creates a second submission.
 import { getAdminClient } from '../_shared/auth.ts';
 import { generateUniqueEventBlindCode } from '../_shared/blindCode.ts';
@@ -12,6 +13,7 @@ import { validateDocumentBytes } from '../_shared/fileMagic.ts';
 import { verifyHmac } from '../_shared/hmac.ts';
 import {
   canReplaceSubmission,
+  checkKritiDriveSource,
   KritiHttpError,
   parseIngestPayload,
   structuredContentFor,
@@ -20,11 +22,33 @@ import {
 } from '../_shared/kritiIngest.ts';
 import {
   createProviderForNode,
+  getStorageThresholds,
   recordUploadUsageAndThresholds,
   selectRoutableStorageNode,
 } from '../_shared/storage/StorageService.ts';
+import type { StorageNodeRecord, StorageProvider } from '../_shared/storage/StorageProvider.ts';
 
 const TEXT_MIME = 'text/plain';
+// the same video defaults submit-video-file uses
+const DEFAULT_VIDEO_EXTENSIONS = ['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v'];
+const DEFAULT_VIDEO_MAX_BYTES = 100 * 1024 * 1024;
+
+/** The node whose Drive account holds KRITI's videos (KRITI_DRIVE_NODE_KEY, default node_a). */
+async function kritiDriveNode(adminClient: ReturnType<typeof getAdminClient>) {
+  const key = (Deno.env.get('KRITI_DRIVE_NODE_KEY') ?? 'node_a').trim() || 'node_a';
+  const { data, error } = await adminClient
+    .from('storage_nodes')
+    .select('*')
+    .eq('node_key', key)
+    .eq('is_active', true)
+    .maybeSingle();
+  if (error) throw new Error(`storage node lookup failed: ${error.message}`);
+  if (!data || (data as StorageNodeRecord).provider_type !== 'google_drive') {
+    throw new KritiHttpError('The KRITI Drive node is not active', 503, 'DRIVE_NOT_CONFIGURED');
+  }
+  const node = data as StorageNodeRecord;
+  return { node, provider: createProviderForNode(node), thresholds: await getStorageThresholds(adminClient) };
+}
 
 function requireSecret(): string {
   const secret = Deno.env.get('KRITI_INGEST_SECRET');
@@ -39,6 +63,7 @@ Deno.serve(async (req) => {
     return new Response('ok', { headers: getCorsHeaders(req) });
   }
   let reservedSubmissionId: string | null = null;
+  const copiedDriveFiles: { provider: StorageProvider; id: string }[] = [];
   try {
     const rawBody = await req.text();
     const check = await verifyHmac(
@@ -171,7 +196,9 @@ Deno.serve(async (req) => {
       reservedSubmissionId = inserted.id;
     }
 
-    // 4. the files: download from the sender's short-lived links, validate the bytes, store them
+    // 4. the files: download link files from the sender's short-lived links, validate the bytes, store them.
+    //    Drive videos (drive_file_id) are already in Node A's Drive: they are checked from Drive's metadata and copied
+    //    inside Drive, never downloaded, so a large video never passes through this function.
     const maxBytes = Number(event.max_file_size_bytes ?? 10 * 1024 * 1024);
     const accepted = Array.isArray(event.accepted_extensions) && event.accepted_extensions.length
       ? event.accepted_extensions
@@ -180,8 +207,10 @@ Deno.serve(async (req) => {
 
     let totalIncoming = 0;
     const incoming: { itemKey: string; filename: string; mime: string; bytes: Uint8Array; sha256: string }[] = [];
-    for (const f of payload.files) {
-      const resp = await fetch(f.url);
+    const linkFiles = payload.files.filter((f) => !f.drive_file_id);
+    const driveFiles = payload.files.filter((f) => Boolean(f.drive_file_id));
+    for (const f of linkFiles) {
+      const resp = await fetch(f.url as string);
       if (!resp.ok) throw new KritiHttpError(`Could not download ${f.filename}`, 400, 'FILE_UNAVAILABLE');
       const bytes = new Uint8Array(await resp.arrayBuffer());
       const validated = await validateDocumentBytes(
@@ -199,15 +228,54 @@ Deno.serve(async (req) => {
     }
 
     // A text-only submission (our text abstract) becomes a small reader file, so judges still have one stored object.
-    if (incoming.length === 0 && payload.texts.length) {
+    if (incoming.length === 0 && driveFiles.length === 0 && payload.texts.length) {
       const text = payload.texts.map((t) => `${t.label}\n${t.text}`).join('\n\n');
       const bytes = new TextEncoder().encode(text);
       incoming.push({ itemKey: 'abstract', filename: `${blindCode}-abstract.txt`, mime: TEXT_MIME, bytes, sha256: await sha256Hex(bytes) });
       totalIncoming += bytes.length;
     }
-    if (incoming.length === 0) throw new KritiHttpError('The submission has no file or text', 400, 'EMPTY_SUBMISSION');
+    // A Drive video lives on one Drive account, so that whole submission is stored on that node (Node A by default).
+    const checkedDrive: { file: IngestPayload['files'][number]; mimeType: string; size: number }[] = [];
+    let routed: Awaited<ReturnType<typeof selectRoutableStorageNode>>;
+    if (driveFiles.length) {
+      routed = await kritiDriveNode(adminClient);
+      if (!routed.provider.inspectDriveSource || !routed.provider.copyBlindDocumentFromDrive) {
+        throw new KritiHttpError('The KRITI Drive node cannot copy files', 503, 'DRIVE_NOT_CONFIGURED');
+      }
+      const finals = payload.round === 'finals';
+      const videoAccepted: string[] = (finals ? event.finals_accepted_extensions : event.accepted_extensions)?.length
+        ? (finals ? event.finals_accepted_extensions : event.accepted_extensions)
+        : DEFAULT_VIDEO_EXTENSIONS;
+      const videoMax = Number(
+        (finals ? event.finals_video_max_file_size_bytes : event.video_max_file_size_bytes) ?? DEFAULT_VIDEO_MAX_BYTES,
+      );
+      for (const f of driveFiles) {
+        const source = await routed.provider.inspectDriveSource(f.drive_file_id as string);
+        if (!source) throw new KritiHttpError(`${f.filename} is no longer available`, 400, 'FILE_UNAVAILABLE');
+        const { mimeType } = checkKritiDriveSource({
+          file: f,
+          meta: source.meta,
+          parentParents: source.parentParents,
+          kritiRootFolderId: (Deno.env.get('KRITI_DRIVE_FOLDER_ID') ?? '').trim(),
+          acceptedExtensions: videoAccepted,
+          maxBytes: videoMax,
+        });
+        checkedDrive.push({ file: f, mimeType, size: source.meta.size });
+        totalIncoming += source.meta.size;
+      }
+      // the router's stop threshold, applied to the pinned node (a full node is retried later, never overfilled)
+      const projectedPct = ((routed.node.used_storage_bytes + totalIncoming) / routed.node.capacity_limit_bytes) * 100;
+      if (!(projectedPct < routed.thresholds.stop_threshold_pct)) {
+        throw new KritiHttpError('The KRITI Drive node is full', 503, 'STORAGE_FULL');
+      }
+    }
 
-    const { node, provider, thresholds } = await selectRoutableStorageNode(adminClient, totalIncoming);
+    if (incoming.length === 0 && checkedDrive.length === 0) {
+      throw new KritiHttpError('The submission has no file or text', 400, 'EMPTY_SUBMISSION');
+    }
+
+    if (!driveFiles.length) routed = await selectRoutableStorageNode(adminClient, totalIncoming);
+    const { node, provider, thresholds } = routed!;
     const eventFolderName = event.slug;
 
     for (const [index, file] of incoming.entries()) {
@@ -228,6 +296,27 @@ Deno.serve(async (req) => {
         result: uploaded,
         nodeId: node.id,
         ...(index === 0 && payload.texts.length ? { structured: structuredContentFor(payload.texts) } : {}),
+      });
+    }
+
+    for (const d of checkedDrive) {
+      const copied = await provider.copyBlindDocumentFromDrive!({
+        eventSlug: event.slug,
+        eventFolderName,
+        submissionRound: payload.round,
+        blindFilename: `${blindCode}-${d.file.filename}`,
+        sourceFileId: d.file.drive_file_id as string,
+      });
+      copiedDriveFiles.push({ provider, id: copied.objectPathOrFileId });
+      stored.push({
+        itemKey: d.file.item_key,
+        filename: d.file.filename,
+        mime: d.mimeType,
+        bytes: copied.sizeBytes || d.size,
+        sha256: copied.sha256 ?? '',
+        result: copied,
+        nodeId: node.id,
+        ...(stored.length === 0 && payload.texts.length ? { structured: structuredContentFor(payload.texts) } : {}),
       });
     }
 
@@ -300,6 +389,8 @@ Deno.serve(async (req) => {
       req,
     );
   } catch (err) {
+    // a copy made for a request that then failed is removed again (the KRITI original is never touched)
+    for (const c of copiedDriveFiles) await c.provider.deleteObject(c.id).catch(() => undefined);
     if (reservedSubmissionId) {
       // a failure after the row is reserved must not leave a half submission behind
       try {

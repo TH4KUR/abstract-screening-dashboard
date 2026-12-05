@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   canReplaceSubmission,
+  checkKritiDriveSource,
   exportStatusFor,
   KritiHttpError,
   parseIngestPayload,
   structuredContentFor,
   titleFor,
+  usesKritiDrive,
 } from '../../supabase/functions/_shared/kritiIngest';
 
 const base = {
@@ -53,6 +55,76 @@ describe('parseIngestPayload', () => {
   it('drops files that are not https links', () => {
     const p = parseIngestPayload({ ...base, files: [...base.files, { ...base.files[0], url: 'http://insecure.invalid/x.pdf' }] });
     expect(p.files).toHaveLength(1);
+  });
+});
+
+describe('parseIngestPayload: Drive videos sent by file id', () => {
+  const video = { item_key: 'video', filename: 'video.mp4', mime: 'video/mp4', bytes: 300_000_000, drive_file_id: '1AbC_d-Ef9' };
+
+  it('keeps a file sent by drive_file_id with no url', () => {
+    const p = parseIngestPayload({ ...base, files: [...base.files, video] });
+    expect(p.files).toHaveLength(2);
+    expect(p.files[1]).toMatchObject({ item_key: 'video', drive_file_id: '1AbC_d-Ef9' });
+    expect(p.files[1].url).toBeUndefined();
+    expect(usesKritiDrive(p)).toBe(true);
+    expect(usesKritiDrive(parseIngestPayload(base))).toBe(false);
+  });
+
+  it('drops a drive_file_id that is not a Drive id, and a file with neither a link nor an id', () => {
+    const p = parseIngestPayload({
+      ...base,
+      files: [
+        { ...video, drive_file_id: "x' or name contains '" },
+        { ...video, drive_file_id: '../etc' },
+        { item_key: 'video', filename: 'video.mp4', mime: 'video/mp4', bytes: 10 },
+      ],
+    });
+    expect(p.files).toHaveLength(0);
+  });
+});
+
+describe('checkKritiDriveSource', () => {
+  const MB = 1024 * 1024;
+  const ok = {
+    file: { filename: 'video.mp4', mime: 'video/mp4', bytes: 300 * MB },
+    meta: { id: 'VID12345', name: 'clip.mp4', mimeType: 'video/mp4', size: 300 * MB, parents: ['KRITI_EVENT_FOLDER'], trashed: false },
+    parentParents: ['KRITI_ROOT'],
+    kritiRootFolderId: 'KRITI_ROOT',
+    acceptedExtensions: ['.mp4', '.mov'],
+    maxBytes: 500 * MB,
+  };
+  const codeOf = (patch: Record<string, unknown>) => {
+    try {
+      checkKritiDriveSource({ ...ok, ...patch } as typeof ok);
+      return 'accepted';
+    } catch (err) {
+      return err instanceof KritiHttpError ? `${err.status} ${err.code}` : String(err);
+    }
+  };
+
+  it('accepts a video that sits in a KRITI upload folder and gives its canonical mime', () => {
+    expect(checkKritiDriveSource(ok)).toEqual({ mimeType: 'video/mp4' });
+  });
+
+  it('refuses everything while the KRITI Drive folder is not configured (fail closed, retryable)', () => {
+    expect(codeOf({ kritiRootFolderId: '' })).toBe('503 DRIVE_NOT_CONFIGURED');
+  });
+
+  it('refuses a file outside the KRITI upload folders, such as a stored submission', () => {
+    expect(codeOf({ parentParents: ['SOME_ROUND_FOLDER'] })).toBe('400 DRIVE_SOURCE_REFUSED');
+    expect(codeOf({ parentParents: [] })).toBe('400 DRIVE_SOURCE_REFUSED');
+    expect(codeOf({ meta: { ...ok.meta, parents: ['KRITI_ROOT'] }, parentParents: ['ABOVE_ROOT'] })).toBe('400 DRIVE_SOURCE_REFUSED');
+  });
+
+  it('refuses a trashed file, a file over the video limit, and one whose size changed since it was sent', () => {
+    expect(codeOf({ meta: { ...ok.meta, trashed: true } })).toBe('400 FILE_UNAVAILABLE');
+    expect(codeOf({ maxBytes: 100 * MB })).toBe('400 FILE_TOO_LARGE');
+    expect(codeOf({ meta: { ...ok.meta, size: 299 * MB } })).toBe('400 CHECKSUM_MISMATCH');
+  });
+
+  it('refuses a format the event does not accept, or a file Drive does not see as a video', () => {
+    expect(codeOf({ acceptedExtensions: ['.mov'] })).toBe('400 FILE_TYPE_REFUSED');
+    expect(codeOf({ meta: { ...ok.meta, mimeType: 'text/html' } })).toBe('400 FILE_TYPE_REFUSED');
   });
 });
 

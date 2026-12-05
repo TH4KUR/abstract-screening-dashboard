@@ -43,9 +43,14 @@ event here with the same slug (`ug-poster-infographics`, `ug-paper-presentation`
   "team": null,
   "texts": [{ "key": "abstract", "label": "Abstract", "text": "…" }],
   "files": [{ "item_key": "poster", "filename": "poster.pdf", "mime": "application/pdf",
-              "bytes": 1200, "sha256": "…", "url": "https://<kriti>/storage/v1/object/sign/submissions/…" }]
+              "bytes": 1200, "sha256": "…", "url": "https://<kriti>/storage/v1/object/sign/submissions/…" },
+            { "item_key": "video", "filename": "video.mp4", "mime": "video/mp4",
+              "bytes": 314572800, "drive_file_id": "1AbC…" }]
 }
 ```
+
+A file carries **either** a `url` (a file in KRITI's bucket) **or** a `drive_file_id` (a large video KRITI uploaded
+straight to Drive). KRITI uploads videos with Node A's own refresh token, so they already sit in Node A's Drive.
 
 - **Idempotent per `(external_source, external_ref)`**: a resend bumps the version and replaces the current files; it
   never creates a second submission. `submitted_at` is stored as sent.
@@ -54,6 +59,15 @@ event here with the same slug (`ug-poster-infographics`, `ug-paper-presentation`
 - **Participant**: a `profiles` row by email and an active `event_registrations` row; no Google account is needed.
 - **Files** are downloaded from the short-lived links, checked by magic bytes, size and sha256, then stored through the
   normal storage routing. A file whose sha256 differs from the stated one is refused.
+- **Drive videos** (`drive_file_id`) are never downloaded. The ingest reads Drive's metadata and copies the file inside
+  Drive (`files.copy`) into `Prelims|Finals/<event>` on the KRITI Drive node (`KRITI_DRIVE_NODE_KEY`, default `node_a`),
+  so the whole submission is stored on that node. Before copying it checks that the file sits in a KRITI upload folder
+  (its folder's parent is `KRITI_DRIVE_FOLDER_ID`: an id alone can never copy one of this project's own stored files),
+  is not trashed, has the size KRITI stated, is within the event's video limit (`video_max_file_size_bytes` /
+  `finals_video_max_file_size_bytes`, default 100 MB) and is a video format the event accepts. The copy gets the same
+  view-only preview access as any stored submission; KRITI's original keeps its own (private) permissions. If the
+  request fails after a copy was made, the copy is deleted again. Without `KRITI_DRIVE_FOLDER_ID` every Drive file is
+  refused with `503 DRIVE_NOT_CONFIGURED`, and a full node with `503 STORAGE_FULL` (KRITI retries both).
 - **Attestation** files arrive with `item_key: "attestation"` and are stored as an `extra` slot (hidden from judges by
   default; add a slot with `judges_can_view` if they should see it).
 - **Withdrawal** (`"action": "withdrawn"`) archives the submission.
@@ -78,7 +92,10 @@ Answers `{ "ok": true, "results": [{ "external_ref": "…", "event_key": "…", 
 
 1. `npx supabase db push --remote` (migration `0016_external_submission_refs.sql`).
 2. Set `KRITI_INGEST_SECRET` (the same value goes in the KRITI site's Vercel env as `SCREENING_SHARED_SECRET`).
-3. Deploy the two functions.
-4. Create the events here with slugs matching KRITI's event keys, set their preview mode to `structured_copy` for
-   text-only abstracts, and set `accepted_extensions` / size limits to accept what KRITI sends (PDF, DOCX, PPTX, MP4).
-5. Add judges (`event_roles`) with the Google accounts they will sign in with, and the rubric per event.
+3. For Drive videos, set `KRITI_DRIVE_FOLDER_ID` to the KRITI site's `STORAGE_NODE_A_DRIVE_FOLDER_ID` (the folder its
+   per-event upload folders live in). Set `KRITI_DRIVE_NODE_KEY` only if that Drive account is not `node_a`.
+4. Deploy the two functions.
+5. Create the events here with slugs matching KRITI's event keys, set their preview mode to `structured_copy` for
+   text-only abstracts, and set `accepted_extensions` / size limits to accept what KRITI sends (PDF, DOCX, PPTX, MP4),
+   including the video limits for the video events (Debate, Hackathon).
+6. Add judges (`event_roles`) with the Google accounts they will sign in with, and the rubric per event.
