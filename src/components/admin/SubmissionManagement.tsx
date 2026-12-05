@@ -1,0 +1,459 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Download, FileCheck2, RefreshCw, Search } from 'lucide-react';
+import { useEventContext } from '../../hooks/useEventContext';
+import { fetchTeamHeadQueue } from '../../services/evaluationService';
+import { reopenFinalSubmission } from '../../services/submissionService';
+import { SubmissionRound, TeamHeadSubmissionItem } from '../../types/domain';
+import { downloadCsv } from '../../utils/exportCsv';
+import { ConfirmModal } from '../common/ConfirmModal';
+import { StatusBadge } from '../common/StatusBadge';
+
+type StatusFilter = 'all' | 'locked' | 'reopened' | 'with_extra';
+
+interface SubmissionManagementProps {
+  onNavigateTab?: (tab: 'events' | 'participants' | 'roles' | 'edit_scores' | 'analytics') => void;
+}
+
+export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProps) {
+  const { events, selectedEvent, selectedRound, setSelectedEventId, setSelectedRound } =
+    useEventContext();
+
+  const [submissions, setSubmissions] = useState<TeamHeadSubmissionItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const [reopenTarget, setReopenTarget] = useState<TeamHeadSubmissionItem | null>(null);
+  const [reopenReason, setReopenReason] = useState('');
+
+  const effectiveRound: SubmissionRound =
+    selectedEvent?.round_mode === 'prelims_and_finals' ? selectedRound : 'prelims';
+
+  const loadSubmissions = useCallback(async () => {
+    if (!selectedEvent) {
+      setSubmissions([]);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const items = await fetchTeamHeadQueue(selectedEvent.id, effectiveRound);
+      setSubmissions(items);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed loading submissions');
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedEvent, effectiveRound]);
+
+  useEffect(() => {
+    loadSubmissions();
+  }, [loadSubmissions]);
+
+  const counts = useMemo(() => {
+    const total = submissions.length;
+    const locked = submissions.filter((s) => s.is_locked).length;
+    const reopened = submissions.filter(
+      (s) => s.status === 'administratively_reopened' || !s.is_locked,
+    ).length;
+    const withExtra = submissions.filter((s) => (s.extra_files?.length ?? 0) > 0).length;
+    return { total, locked, reopened, withExtra };
+  }, [submissions]);
+
+  const filteredSubs = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return submissions.filter((s) => {
+      if (statusFilter === 'locked' && !s.is_locked) return false;
+      if (
+        statusFilter === 'reopened' &&
+        s.status !== 'administratively_reopened' &&
+        s.is_locked
+      ) {
+        return false;
+      }
+      if (statusFilter === 'with_extra' && (s.extra_files?.length ?? 0) === 0) return false;
+
+      if (!q) return true;
+      return (
+        s.participant_name.toLowerCase().includes(q) ||
+        s.participant_email.toLowerCase().includes(q) ||
+        (s.blind_code ?? '').toLowerCase().includes(q) ||
+        s.title.toLowerCase().includes(q) ||
+        (s.department ?? '').toLowerCase().includes(q) ||
+        (s.team_name ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [submissions, statusFilter, search]);
+
+  const handleReopenSubmit = async () => {
+    if (!reopenTarget || reopenReason.trim().length < 5) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await reopenFinalSubmission(reopenTarget.submission_id, reopenReason);
+      const code = reopenTarget.blind_code ?? reopenTarget.participant_name;
+      setReopenTarget(null);
+      setReopenReason('');
+      setNotice(
+        `Submission ${code} reopened for delegate resubmission and recorded in audit logs.`,
+      );
+      await loadSubmissions();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Reopen failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    if (!selectedEvent) return;
+    const headers = [
+      'Blind Code',
+      'Delegate Name',
+      'Delegate Email',
+      'Department',
+      'Team',
+      'Title',
+      'Version',
+      'Status',
+      'Locked',
+      'Evaluations',
+      'Submitted At',
+    ];
+    const rows = filteredSubs.map((s) => [
+      s.blind_code ?? '',
+      s.participant_name,
+      s.participant_email,
+      s.department ?? '',
+      s.team_name ?? '',
+      s.title,
+      `v${s.submission_version}`,
+      s.status,
+      s.is_locked ? 'Locked' : 'Unlocked',
+      s.evaluations.length,
+      s.submitted_at ? new Date(s.submitted_at).toISOString() : '',
+    ]);
+    downloadCsv(`${selectedEvent.slug}_${effectiveRound}_submissions.csv`, headers, rows);
+  };
+
+  if (!selectedEvent) {
+    return (
+      <div className="card">
+        <div className="alert info" style={{ marginBottom: 0 }}>
+          No active event selected. Create or select an event from <strong>Events &amp; Rubrics</strong>{' '}
+          or the top navigation bar to manage submissions.
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      <div className="card">
+        <div className="section-header">
+          <div>
+            <h2 style={{ fontSize: '17px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <FileCheck2 size={18} color="var(--primary)" aria-hidden="true" />
+              Submissions &amp; Resubmission Control — {selectedEvent.name} ({effectiveRound})
+            </h2>
+            <p style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 400 }}>
+              Review delegate submissions, track version history, and unlock entries for audited
+              resubmission when a delegate submits an incorrect or non-blinded file.
+            </p>
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+            {events.length > 1 && (
+              <select
+                aria-label="Filter submissions by event"
+                className="select"
+                style={{ width: 'auto' }}
+                value={selectedEvent.id}
+                onChange={(e) => setSelectedEventId(e.target.value)}
+              >
+                {events.map((ev) => (
+                  <option key={ev.id} value={ev.id}>
+                    {ev.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {selectedEvent.round_mode === 'prelims_and_finals' && (
+              <select
+                aria-label="Filter submissions by round"
+                className="select"
+                style={{ width: 'auto' }}
+                value={effectiveRound}
+                onChange={(e) => setSelectedRound(e.target.value as SubmissionRound)}
+              >
+                <option value="prelims">Prelims Round</option>
+                <option value="finals">Finals Round</option>
+              </select>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={filteredSubs.length === 0}
+              onClick={handleExportCsv}
+            >
+              <Download size={14} aria-hidden="true" /> Export CSV
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={loading || busy}
+              onClick={loadSubmissions}
+            >
+              <RefreshCw size={14} aria-hidden="true" /> Refresh
+            </button>
+          </div>
+        </div>
+
+        {/* Summary KPI Strip */}
+        <div className="plasma-kpi-grid" style={{ marginBottom: '14px' }}>
+          <div className="plasma-kpi-card">
+            <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>Total Submissions</div>
+            <div style={{ fontSize: '1.2rem', fontWeight: 700, color: 'var(--primary)' }}>
+              {counts.total}
+            </div>
+          </div>
+          <div className="plasma-kpi-card">
+            <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+              Final / Locked
+            </div>
+            <div style={{ fontSize: '1.2rem', fontWeight: 700 }}>{counts.locked}</div>
+          </div>
+          <div className="plasma-kpi-card">
+            <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>Reopened</div>
+            <div
+              style={{
+                fontSize: '1.2rem',
+                fontWeight: 700,
+                color: counts.reopened > 0 ? 'var(--warning)' : 'var(--text)',
+              }}
+            >
+              {counts.reopened}
+            </div>
+          </div>
+          <div className="plasma-kpi-card">
+            <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+              With Additional Files
+            </div>
+            <div style={{ fontSize: '1.2rem', fontWeight: 700 }}>{counts.withExtra}</div>
+          </div>
+        </div>
+
+        {notice && (
+          <div className="alert success" role="status" aria-live="polite">
+            {notice}
+          </div>
+        )}
+        {error && (
+          <div className="alert error" role="alert">
+            {error}
+          </div>
+        )}
+
+        {/* Filter Pills & Search */}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '10px',
+            flexWrap: 'wrap',
+            marginBottom: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            {(
+              [
+                { id: 'all', label: `All (${counts.total})` },
+                { id: 'locked', label: `Locked (${counts.locked})` },
+                { id: 'reopened', label: `Reopened (${counts.reopened})` },
+                { id: 'with_extra', label: `With Attachments (${counts.withExtra})` },
+              ] as Array<{ id: StatusFilter; label: string }>
+            ).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                aria-pressed={statusFilter === pill.id}
+                className={`plasma-filter-pill ${statusFilter === pill.id ? 'active' : ''}`}
+                onClick={() => setStatusFilter(pill.id)}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ position: 'relative', width: 'min(100%, 300px)', flex: '1 1 220px' }}>
+            <Search
+              size={14}
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                left: '10px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+                color: 'var(--text-muted)',
+                pointerEvents: 'none',
+              }}
+            />
+            <input
+              aria-label="Search submissions by delegate, blind code, or title"
+              className="input"
+              style={{ paddingLeft: '30px' }}
+              placeholder="Search delegate, blind code, title..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="table-skeleton" role="status" aria-live="polite" aria-label="Loading submissions">
+            <div className="table-skeleton-row" />
+            <div className="table-skeleton-row" />
+            <div className="table-skeleton-row" />
+            <div className="table-skeleton-row" />
+            <span className="sr-only">Loading submissions...</span>
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Blind Code</th>
+                  <th>Delegate</th>
+                  <th>Title &amp; Department</th>
+                  <th>Attachments</th>
+                  <th>Version</th>
+                  <th>Evaluations</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredSubs.map((s) => (
+                  <tr key={s.submission_id}>
+                    <td>
+                      <span className="plasma-code-chip">{s.blind_code ?? '—'}</span>
+                    </td>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>{s.participant_name}</div>
+                      <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                        {s.participant_email}
+                      </div>
+                      {s.team_name && (
+                        <div style={{ fontSize: '11px', color: 'var(--primary)', fontWeight: 600 }}>
+                          Team: {s.team_name}
+                          {s.team_members && s.team_members.length > 0
+                            ? ` (${s.team_members.map((m) => m.full_name).filter(Boolean).join(', ')})`
+                            : ''}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <div style={{ fontWeight: 500 }}>{s.title}</div>
+                      <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                        {s.department ?? 'No department'}
+                      </div>
+                    </td>
+                    <td>
+                      {s.extra_files && s.extra_files.length > 0 ? (
+                        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                          {s.extra_files.map((ef) => (
+                            <span key={ef.slot_key} className="status-badge neutral">
+                              {ef.heading}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Primary only</span>
+                      )}
+                    </td>
+                    <td>v{s.submission_version}</td>
+                    <td>
+                      <span className="status-badge neutral">
+                        {s.evaluations.length} Judge{s.evaluations.length === 1 ? '' : 's'}
+                      </span>
+                    </td>
+                    <td>
+                      <StatusBadge status={s.status} />
+                    </td>
+                    <td>
+                      {s.is_locked ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-warning"
+                          disabled={busy}
+                          onClick={() => setReopenTarget(s)}
+                        >
+                          <RefreshCw size={13} aria-hidden="true" /> Allow Resubmit
+                        </button>
+                      ) : (
+                        <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                          Unlocked for delegate
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {filteredSubs.length === 0 && (
+                  <tr>
+                    <td colSpan={8} style={{ textAlign: 'center', padding: '24px' }}>
+                      <div style={{ marginBottom: onNavigateTab && counts.total === 0 ? '10px' : 0 }}>
+                        {counts.total === 0
+                          ? 'No delegates have submitted entries for this round yet.'
+                          : 'No submissions match your search or status filter.'}
+                      </div>
+                      {onNavigateTab && counts.total === 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onNavigateTab('participants')}
+                        >
+                          Check Registered Delegates →
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <ConfirmModal
+        open={reopenTarget !== null}
+        title="Allow Resubmission (Audited Reopen)"
+        description={`Reopening submission ${reopenTarget?.blind_code} for ${reopenTarget?.participant_name} unlocks a new submission version while preserving all previous file versions and audit logs.`}
+        confirmLabel="Unlock for Resubmission"
+        variant="warning"
+        busy={busy}
+        onCancel={() => {
+          setReopenTarget(null);
+          setReopenReason('');
+        }}
+        onConfirm={handleReopenSubmit}
+      >
+        <label className="field-label" htmlFor="reopen-reason-textarea">
+          Mandatory Administrative Reason * (min 5 characters)
+        </label>
+        <textarea
+          id="reopen-reason-textarea"
+          className="textarea"
+          rows={3}
+          placeholder="Explain why this final submission is being unlocked for resubmission..."
+          value={reopenReason}
+          onChange={(e) => setReopenReason(e.target.value)}
+        />
+      </ConfirmModal>
+    </div>
+  );
+}

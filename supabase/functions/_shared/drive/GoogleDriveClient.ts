@@ -355,6 +355,59 @@ export class GoogleDriveClient {
     }
   }
 
+  async downloadFileBytes(fileId: string): Promise<Uint8Array> {
+    const safeId = assertSafeDriveId(fileId, 'file ID');
+    const token = await this.getAccessToken();
+    const resp = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${safeId}?alt=media&supportsAllDrives=true`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!resp.ok) {
+      throw new Error(`Failed downloading Drive file (${resp.status})`);
+    }
+    return new Uint8Array(await resp.arrayBuffer());
+  }
+
+  async exportOfficeFileToPdfBytes(
+    parentFolderId: string,
+    tempName: string,
+    sourceMimeType: string,
+    bytes: Uint8Array,
+  ): Promise<Uint8Array> {
+    const lowerMime = sourceMimeType.toLowerCase();
+    const isPresentation =
+      lowerMime.includes('presentation') ||
+      lowerMime.includes('powerpoint') ||
+      tempName.toLowerCase().endsWith('.ppt') ||
+      tempName.toLowerCase().endsWith('.pptx');
+    const targetGoogleMime = isPresentation
+      ? 'application/vnd.google-apps.presentation'
+      : 'application/vnd.google-apps.document';
+
+    const imported = await this.uploadFile(
+      parentFolderId,
+      `${tempName}_tmp_pdf_export`,
+      sourceMimeType,
+      bytes,
+      targetGoogleMime,
+    );
+
+    try {
+      const token = await this.getAccessToken();
+      const exportMime = encodeURIComponent('application/pdf');
+      const exportResp = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${imported.id}/export?mimeType=${exportMime}`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      if (!exportResp.ok) {
+        throw new Error(`Drive PDF export failed (${exportResp.status}): ${await exportResp.text()}`);
+      }
+      return new Uint8Array(await exportResp.arrayBuffer());
+    } finally {
+      await this.deleteFile(imported.id).catch(() => undefined);
+    }
+  }
+
   async convertLegacyDocToDocxBytes(
     parentFolderId: string,
     tempName: string,

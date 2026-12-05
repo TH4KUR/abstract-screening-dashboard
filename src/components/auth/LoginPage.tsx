@@ -22,15 +22,7 @@ export function LoginPage() {
   };
 
   return (
-    <div
-      style={{
-        minHeight: '100dvh',
-        display: 'grid',
-        placeItems: 'center',
-        padding: 'clamp(14px, 3vw, 24px)',
-        background: 'linear-gradient(135deg, #f5f5f5 0%, #e6f3f5 100%)',
-      }}
-    >
+    <div className="login-page-shell">
       <div
         className="card"
         style={{ maxWidth: 'min(100%, 440px)', width: '100%', padding: 'clamp(18px, 4vw, 32px)' }}

@@ -1,16 +1,23 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Download, ExternalLink, Image as ImageIcon, QrCode } from 'lucide-react';
 import { normalizeStructuredBlocks } from '../../../supabase/functions/_shared/listGrouping';
-import { StructuredContentBlock, StructuredListBlock } from '../../types/domain';
+import { fetchChroniclesAssetBlob } from '../../services/evaluationService';
+import {
+  ChroniclesDisplayMode,
+  StructuredContentBlock,
+  StructuredListBlock,
+} from '../../types/domain';
 import {
   buildAllContentClipboardPayload,
   buildListHtml,
   buildListPlainText,
   copyImageToClipboard,
   copyPlainText,
+  copyPngBlobToClipboard,
   copyRichContent,
 } from '../../utils/clipboard';
 import { buildDriveOpenUrl, buildDrivePreviewUrl } from '../../utils/driveUrl';
+import { RenderedPosterImage } from '../../utils/pdfToImages';
 
 export interface StructuredSubmissionMeta {
   title: string;
@@ -25,7 +32,12 @@ interface StructuredCopyReaderProps {
   status: 'not_applicable' | 'pending' | 'processing' | 'ready' | 'failed';
   driveFileId: string | null;
   previewUrl: string | null;
+  submissionId?: string | null;
   submissionMeta?: StructuredSubmissionMeta | null;
+  displayMode?: ChroniclesDisplayMode;
+  renderedImages?: RenderedPosterImage[];
+  imageLoading?: boolean;
+  imageError?: string | null;
 }
 
 export function StructuredCopyReader({
@@ -33,7 +45,12 @@ export function StructuredCopyReader({
   status,
   driveFileId,
   previewUrl,
+  submissionId,
   submissionMeta,
+  displayMode = 'structured_text',
+  renderedImages = [],
+  imageLoading = false,
+  imageError = null,
 }: StructuredCopyReaderProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -160,10 +177,19 @@ export function StructuredCopyReader({
     }
   };
 
-  const handleCopyImage = async (key: string, url: string | null) => {
+  const handleCopyImage = async (
+    key: string,
+    url: string | null,
+    driveAssetId?: string | null,
+  ) => {
     if (!url) return;
     try {
-      await copyImageToClipboard(url);
+      await copyImageToClipboard(
+        url,
+        submissionId && driveAssetId
+          ? () => fetchChroniclesAssetBlob(submissionId, driveAssetId)
+          : undefined,
+      );
       markCopied(key);
     } catch (err) {
       setCopyError(
@@ -173,6 +199,21 @@ export function StructuredCopyReader({
       );
     }
   };
+
+  const handleCopyRenderedPng = async (key: string, blob: Blob) => {
+    try {
+      await copyPngBlobToClipboard(blob);
+      markCopied(key);
+    } catch (err) {
+      setCopyError(
+        err instanceof Error
+          ? err.message
+          : 'Browser blocked image clipboard write; please use Download PNG.',
+      );
+    }
+  };
+
+  const isImageMode = displayMode === 'image';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', minWidth: 0 }}>
@@ -184,13 +225,15 @@ export function StructuredCopyReader({
           gap: '10px',
           flexWrap: 'wrap',
           padding: '8px 12px',
-          background: '#f2f8f9',
+          background: 'var(--surface-subtle)',
           borderRadius: '6px',
           border: '1px solid var(--border)',
         }}
       >
         <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text)' }}>
-          Clean Copy-Paste Reader (Canva-ready paragraphs, native lists, images &amp; preview QR)
+          {isImageMode
+            ? 'High-Res Copy-Paste Image Mode (PDF / Poster pages rendered to lossless PNG + Preview QR)'
+            : 'Clean Copy-Paste Reader (Canva-ready paragraphs, native lists, images & preview QR)'}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           {metaFields.length > 0 && (
@@ -199,7 +242,8 @@ export function StructuredCopyReader({
               {copiedId === 'meta-all' ? 'Metadata Copied!' : 'Copy All Metadata'}
             </button>
           )}
-          {normalizedBlocks.some((b) => b.type === 'paragraph' || b.type === 'list') && (
+          {!isImageMode &&
+            normalizedBlocks.some((b) => b.type === 'paragraph' || b.type === 'list') && (
             <button
               type="button"
               className="btn btn-sm btn-primary"
@@ -347,7 +391,98 @@ export function StructuredCopyReader({
         </div>
       )}
 
-      {status === 'failed' || normalizedBlocks.length === 0 ? (
+      {isImageMode ? (
+        imageLoading ? (
+          <div className="table-skeleton" role="status" aria-live="polite" style={{ padding: '18px' }}>
+            <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '6px' }}>
+              Rendering submission pages as high-resolution PNG images...
+            </div>
+            <div className="table-skeleton-row" style={{ height: '220px' }} />
+          </div>
+        ) : imageError ? (
+          <div className="alert error" role="alert">
+            {imageError}
+          </div>
+        ) : renderedImages.length === 0 ? (
+          <div className="alert info">
+            No renderable PDF or image pages found for this submission. Use{' '}
+            {originalPreviewHref ? (
+              <a href={originalPreviewHref} target="_blank" rel="noopener noreferrer">
+                Open Original Preview ↗
+              </a>
+            ) : (
+              'the original submission file'
+            )}
+            .
+          </div>
+        ) : (
+          <div className="structured-reader" aria-label="High-resolution copy-paste submission images">
+            {renderedImages.map((pageImg) => {
+              const key = `poster-page-${pageImg.pageNumber}`;
+              const isCopied = copiedId === key;
+              return (
+                <div key={key} className="structured-image-card">
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <ImageIcon size={14} aria-hidden="true" />
+                      {pageImg.totalPages > 1
+                        ? `Page ${pageImg.pageNumber} of ${pageImg.totalPages}`
+                        : pageImg.filename}{' '}
+                      ({pageImg.width} × {pageImg.height} px)
+                    </span>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${isCopied ? 'btn-primary' : 'btn-primary'}`}
+                        onClick={() => handleCopyRenderedPng(key, pageImg.pngBlob)}
+                      >
+                        {isCopied ? <Check size={13} /> : <Copy size={13} />}
+                        {isCopied ? 'Copied High-Res Image' : 'Copy High-Res Image'}
+                      </button>
+                      <a
+                        href={pageImg.objectUrl}
+                        download={pageImg.filename}
+                        className="btn btn-sm"
+                      >
+                        <Download size={13} />
+                        Download PNG
+                      </a>
+                    </div>
+                  </div>
+                  <div
+                    className="structured-image-stage"
+                    style={{ aspectRatio: `${pageImg.width} / ${pageImg.height}` }}
+                  >
+                    <img
+                      src={pageImg.objectUrl}
+                      alt={`${submissionMeta?.title ?? 'Submission'} — Page ${pageImg.pageNumber}`}
+                      width={pageImg.width}
+                      height={pageImg.height}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : status === 'failed' || normalizedBlocks.length === 0 ? (
         <div className="alert info">
           Structured paragraph extraction is unavailable for this file. Use{' '}
           {originalPreviewHref ? (
@@ -453,7 +588,7 @@ export function StructuredCopyReader({
                         <button
                           type="button"
                           className={`btn btn-sm ${isImgCopied ? 'btn-primary' : ''}`}
-                          onClick={() => handleCopyImage(imgKey, block.viewUrl)}
+                          onClick={() => handleCopyImage(imgKey, block.viewUrl, block.driveFileId)}
                         >
                           {isImgCopied ? <Check size={13} /> : <Copy size={13} />}
                           {isImgCopied ? 'Copied Image' : 'Copy Image'}

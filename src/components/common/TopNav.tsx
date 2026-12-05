@@ -4,19 +4,23 @@ import {
   ClipboardCheck,
   LayoutDashboard,
   LogOut,
+  Moon,
   Shield,
+  Sun,
   Trophy,
   User,
 } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useEventContext } from '../../hooks/useEventContext';
+import { useTheme } from '../../hooks/useTheme';
 import { EventRecord } from '../../types/domain';
 
 export function TopNav() {
   const { profile, eventRoles, registrations, signOut } = useAuth();
   const { events, selectedEventId, selectedEvent, selectedRound, setSelectedEventId, setSelectedRound } =
     useEventContext();
+  const { isDark, toggleTheme } = useTheme();
 
   const isAdmin = Boolean(profile?.is_platform_admin);
   const isChroniclesTeam = isAdmin || Boolean(profile?.is_chronicles_team);
@@ -119,6 +123,16 @@ export function TopNav() {
                 </div>
               </div>
             </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={toggleTheme}
+              aria-label={isDark ? 'Switch to Breeze Light mode' : 'Switch to Breeze Dark mode'}
+              title={isDark ? 'Switch to Breeze Light mode' : 'Switch to Breeze Dark mode'}
+              style={{ padding: '5px 8px', minWidth: '34px' }}
+            >
+              {isDark ? <Sun size={14} aria-hidden="true" /> : <Moon size={14} aria-hidden="true" />}
+            </button>
             <button
               type="button"
               className="btn btn-sm top-nav-signout-btn"

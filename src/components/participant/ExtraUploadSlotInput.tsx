@@ -33,7 +33,7 @@ export function ExtraUploadSlotInput({
         padding: '12px 14px',
         borderRadius: '6px',
         border: '1px solid var(--border)',
-        background: '#fafcfd',
+        background: 'var(--surface-subtle)',
       }}
     >
       <label className="field-label" htmlFor={inputId}>

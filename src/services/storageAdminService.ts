@@ -57,6 +57,10 @@ export async function updateStorageNode(params: {
 }
 
 export async function refreshStorageUsage(nodeId?: string): Promise<void> {
+  if (isLocalSandboxActive()) {
+    localSandbox.refreshStorageUsage();
+    return;
+  }
   await invokeEdgeFunction('storage-admin', { action: 'refresh_usage', node_id: nodeId });
 }
 
@@ -66,6 +70,10 @@ export async function updateStorageThresholds(thresholds: {
   recommend_threshold_pct: number;
   stop_threshold_pct: number;
 }): Promise<void> {
+  if (isLocalSandboxActive()) {
+    localSandbox.updateStorageThresholds(thresholds);
+    return;
+  }
   await invokeEdgeFunction('storage-admin', {
     action: 'update_thresholds',
     ...thresholds,
@@ -81,13 +89,29 @@ export async function registerStorageNode(node: {
   capacity_limit_bytes: number;
   priority: number;
 }): Promise<void> {
+  if (isLocalSandboxActive()) {
+    localSandbox.registerStorageNode(node);
+    return;
+  }
   await invokeEdgeFunction('storage-admin', {
     action: 'register_node',
     ...node,
   });
 }
 
+export async function deleteStorageNode(nodeId: string): Promise<void> {
+  if (isLocalSandboxActive()) {
+    localSandbox.deleteStorageNode(nodeId);
+    return;
+  }
+  await invokeEdgeFunction('storage-admin', { action: 'delete_node', node_id: nodeId });
+}
+
 export async function acknowledgeStorageAlert(alertId: string): Promise<void> {
+  if (isLocalSandboxActive()) {
+    localSandbox.acknowledgeStorageAlert(alertId);
+    return;
+  }
   await invokeEdgeFunction('storage-admin', { action: 'acknowledge_alert', alert_id: alertId });
 }
 

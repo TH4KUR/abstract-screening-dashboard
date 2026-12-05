@@ -332,7 +332,6 @@ Deno.serve(async (req) => {
         {
           success: true,
           submission_id: reservedSubmissionId,
-          blind_code: blindCode,
           upload_url: session.sessionUrl,
           folder_id: session.bucketOrFolderId,
           node_id: node.id,
@@ -395,7 +394,9 @@ Deno.serve(async (req) => {
         throw new HttpError('Storage provider cannot finalize resumable uploads', 500, 'PROVIDER_ERROR');
       }
 
-      const validatedExtraItems = await extractAndValidateExtraUploads(formData, event);
+      const validatedExtraItems = await extractAndValidateExtraUploads(formData, event, {
+        submissionRound: sub.submission_round as 'prelims' | 'finals',
+      });
       const finalizedVideo = await provider.finalizeResumableBlindUpload(driveFileId);
 
       if (!finalizedVideo.parents.includes(folderId)) {
@@ -561,11 +562,12 @@ Deno.serve(async (req) => {
         },
       });
 
+      const { blind_code: _omittedBlindCode, ...participantSubmission } = finalSub;
+
       return jsonResponse(
         {
           success: true,
-          submission: finalSub,
-          blind_code: sub.blind_code,
+          submission: participantSubmission,
           drive_preview_url: finalizedVideo.previewUrl,
         },
         200,

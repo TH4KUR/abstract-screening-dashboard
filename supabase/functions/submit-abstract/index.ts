@@ -142,7 +142,9 @@ Deno.serve(async (req) => {
       maxBytes,
     );
 
-    const validatedExtraItems = await extractAndValidateExtraUploads(formData, event);
+    const validatedExtraItems = await extractAndValidateExtraUploads(formData, event, {
+      submissionRound,
+    });
     const extraTotalIncomingBytes = validatedExtraItems.reduce(
       (sum, item) => sum + item.bytes.length,
       0,
@@ -513,11 +515,12 @@ Deno.serve(async (req) => {
       },
     });
 
+    const { blind_code: _omittedBlindCode, ...participantSubmission } = finalSub;
+
     return jsonResponse(
       {
         success: true,
-        submission: finalSub,
-        blind_code: blindCode,
+        submission: participantSubmission,
         drive_preview_url: uploaded.previewUrl,
       },
       200,

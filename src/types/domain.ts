@@ -1,6 +1,7 @@
 export type EventRoundMode = 'single_round' | 'prelims_and_finals';
 export type SubmissionType = 'document' | 'video_link' | 'video_file';
 export type PreviewMode = 'drive_preview' | 'structured_copy';
+export type ChroniclesDisplayMode = 'structured_text' | 'image';
 export type EventStatus = 'draft' | 'active' | 'closed' | 'archived';
 export type SubmissionRound = 'prelims' | 'finals';
 export type SubmissionStatus =
@@ -36,6 +37,8 @@ export interface ExtraUploadSlotConfig {
   description: string | null;
   required: boolean;
   judges_can_view: boolean;
+  include_in_prelims?: boolean;
+  include_in_finals?: boolean;
   accepted_extensions: string[];
   max_file_size_bytes: number;
 }
@@ -58,6 +61,8 @@ export interface EventRecord {
   submission_type: SubmissionType;
   preview_mode: PreviewMode;
   expose_in_chronicles: boolean;
+  chronicles_display_mode?: ChroniclesDisplayMode;
+  chronicles_round?: SubmissionRound;
   requires_abstract_title: boolean;
   requires_department: boolean;
   accepted_extensions: string[];
@@ -307,6 +312,9 @@ export interface ChroniclesSubmissionItem {
   structured_status: 'not_applicable' | 'pending' | 'processing' | 'ready' | 'failed';
   structured_error: string | null;
   extraction_version?: number;
+  chronicles_display_mode?: ChroniclesDisplayMode;
+  chronicles_round?: SubmissionRound;
+  original_filename?: string | null;
 }
 
 export interface StorageNode {

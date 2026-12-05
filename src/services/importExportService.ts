@@ -1,4 +1,5 @@
 import { isLocalSandboxActive, localSandbox } from '../testing/localSandbox';
+import { normalizeDepartment } from '../config/departments';
 import {
   ExternalSourcePreviewResponse,
   ExternalSourcesListResponse,
@@ -51,6 +52,95 @@ export async function fetchEventRegistrationsWithProfiles(eventId?: string) {
   const { data, error } = await query;
   if (error) throw new Error(error.message);
   return data ?? [];
+}
+
+export interface DelegateEventRegistrationPatch {
+  eventId: string;
+  active: boolean;
+  teamName?: string | null;
+  teamRole?: string | null;
+}
+
+export interface UpdateDelegateDetailsInput {
+  profileId: string;
+  fullName: string;
+  email: string;
+  phone?: string | null;
+  college?: string | null;
+  department?: string | null;
+  registrations: DelegateEventRegistrationPatch[];
+}
+
+export async function updateDelegateDetails(params: UpdateDelegateDetailsInput): Promise<void> {
+  const cleanName = params.fullName.trim();
+  const cleanEmail = params.email.trim().toLowerCase();
+  if (cleanName.length < 2) {
+    throw new Error('Delegate full name must be at least 2 characters.');
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid Google email address.');
+  }
+  const normalizedDept = params.department?.trim()
+    ? normalizeDepartment(params.department) ?? params.department.trim()
+    : null;
+
+  const normalizedParams: UpdateDelegateDetailsInput = {
+    ...params,
+    fullName: cleanName,
+    email: cleanEmail,
+    phone: params.phone?.trim() || null,
+    college: params.college?.trim() || null,
+    department: normalizedDept,
+  };
+
+  if (isLocalSandboxActive()) {
+    localSandbox.updateDelegateDetails(normalizedParams);
+    return;
+  }
+
+  const supabase = getSupabaseClient();
+  const { error: profErr } = await supabase
+    .from('profiles')
+    .update({
+      full_name: normalizedParams.fullName,
+      email: normalizedParams.email,
+      phone: normalizedParams.phone,
+      college: normalizedParams.college,
+      department: normalizedParams.department,
+    })
+    .eq('id', normalizedParams.profileId);
+
+  if (profErr) {
+    if (profErr.code === '23505') {
+      throw new Error(`Another profile already uses "${normalizedParams.email}".`);
+    }
+    throw new Error(profErr.message);
+  }
+
+  for (const reg of normalizedParams.registrations) {
+    if (reg.active) {
+      const { error: upErr } = await supabase.from('event_registrations').upsert(
+        {
+          event_id: reg.eventId,
+          profile_id: normalizedParams.profileId,
+          status: 'active',
+          registration_source: 'manual',
+          team_name: reg.teamName?.trim() || null,
+          team_role: reg.teamRole?.trim() || null,
+        },
+        { onConflict: 'event_id,profile_id' },
+      );
+      if (upErr) throw new Error(upErr.message);
+    } else {
+      const { error: remErr } = await supabase
+        .from('event_registrations')
+        .update({ status: 'removed' })
+        .eq('event_id', reg.eventId)
+        .eq('profile_id', normalizedParams.profileId)
+        .eq('status', 'active');
+      if (remErr) throw new Error(remErr.message);
+    }
+  }
 }
 
 export async function listExternalDelegateSources(): Promise<ExternalSourcesListResponse> {

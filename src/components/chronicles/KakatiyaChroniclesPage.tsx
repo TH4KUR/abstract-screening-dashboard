@@ -1,23 +1,46 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Award, BookOpen, Sparkles } from 'lucide-react';
+import { Award, BookOpen, FileText, Image as ImageIcon, RefreshCw, Sparkles } from 'lucide-react';
+import { useAuth } from '../../hooks/useAuth';
 import { useEventContext } from '../../hooks/useEventContext';
+import { upsertEvent } from '../../services/eventService';
 import {
+  fetchChroniclesRenderMedia,
   fetchChroniclesSubmissions,
   triggerChroniclesExtraction,
 } from '../../services/evaluationService';
-import { ChroniclesSubmissionItem, SubmissionRound } from '../../types/domain';
+import {
+  ChroniclesDisplayMode,
+  ChroniclesSubmissionItem,
+  SubmissionRound,
+} from '../../types/domain';
+import {
+  imageBytesToHighResPng,
+  RenderedPosterImage,
+  renderPdfBytesToHighResImages,
+} from '../../utils/pdfToImages';
 import { StructuredCopyReader } from '../screening/StructuredCopyReader';
 
 export function KakatiyaChroniclesPage() {
-  const { events } = useEventContext();
+  let auth: ReturnType<typeof useAuth> | null = null;
+  try {
+    auth = useAuth();
+  } catch {
+    auth = null;
+  }
+  const isAdmin = Boolean(auth?.profile?.is_platform_admin);
+  const { events, refreshEvents } = useEventContext();
   const chroniclesEvents = events.filter((ev) => ev.expose_in_chronicles);
 
   const [activeEventId, setActiveEventId] = useState<string>('');
-  const [activeRound, setActiveRound] = useState<SubmissionRound>('prelims');
   const [items, setItems] = useState<ChroniclesSubmissionItem[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [loading, setLoading] = useState(false);
   const [extracting, setExtracting] = useState(false);
+  const [renderingImages, setRenderingImages] = useState(false);
+  const [renderedImages, setRenderedImages] = useState<RenderedPosterImage[]>([]);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [renderNonce, setRenderNonce] = useState(0);
+  const [updatingConfig, setUpdatingConfig] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const autoExtractedIdsRef = useRef<Set<string>>(new Set());
 
@@ -28,17 +51,16 @@ export function KakatiyaChroniclesPage() {
     }
     if (!chroniclesEvents.some((e) => e.id === activeEventId)) {
       setActiveEventId(chroniclesEvents[0].id);
-      setActiveRound('prelims');
     }
   }, [chroniclesEvents, activeEventId]);
 
   const activeEvent = chroniclesEvents.find((e) => e.id === activeEventId) ?? null;
-
-  useEffect(() => {
-    if (activeEvent && activeEvent.round_mode === 'single_round' && activeRound !== 'prelims') {
-      setActiveRound('prelims');
-    }
-  }, [activeEvent, activeRound]);
+  const activeRound: SubmissionRound =
+    activeEvent?.round_mode === 'prelims_and_finals'
+      ? (activeEvent.chronicles_round ?? 'prelims')
+      : 'prelims';
+  const activeDisplayMode: ChroniclesDisplayMode =
+    activeEvent?.chronicles_display_mode ?? 'structured_text';
 
   const loadSubmissions = useCallback(async () => {
     if (!activeEventId) {
@@ -81,8 +103,9 @@ export function KakatiyaChroniclesPage() {
     [currentItem, loadSubmissions],
   );
 
-  // Auto-extract any unextracted or legacy v1 shortlisted entry as soon as it is viewed
+  // Auto-extract any unextracted or legacy v1 shortlisted entry when in Text mode
   useEffect(() => {
+    if (activeDisplayMode === 'image') return;
     if (!currentItem || loading || extracting) return;
     const needsAutoExtract =
       currentItem.structured_status === 'not_applicable' ||
@@ -94,7 +117,115 @@ export function KakatiyaChroniclesPage() {
 
     autoExtractedIdsRef.current.add(currentItem.submission_id);
     handleExtractOnDemand(false);
-  }, [currentItem, loading, extracting, handleExtractOnDemand]);
+  }, [activeDisplayMode, currentItem, loading, extracting, handleExtractOnDemand]);
+
+  // High-Res Image Rendering effect when Display Mode is set to 'image'
+  useEffect(() => {
+    if (activeDisplayMode !== 'image' || !currentItem || loading) {
+      setRenderedImages((prev) => {
+        prev.forEach((img) => {
+          if (typeof URL.revokeObjectURL === 'function' && img.objectUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(img.objectUrl);
+          }
+        });
+        return [];
+      });
+      setImageError(null);
+      setRenderingImages(false);
+      return;
+    }
+
+    let cancelled = false;
+    let produced: RenderedPosterImage[] = [];
+    setRenderingImages(true);
+    setImageError(null);
+
+    (async () => {
+      try {
+        const media = await fetchChroniclesRenderMedia(currentItem.submission_id);
+        if (cancelled) return;
+
+        if (media.sandboxImages) {
+          produced = media.sandboxImages;
+        } else {
+          const filename =
+            currentItem.original_filename || `${currentItem.blind_code || 'submission'}.pdf`;
+          if (media.contentType.toLowerCase().includes('pdf')) {
+            produced = await renderPdfBytesToHighResImages(media.bytes, filename);
+          } else {
+            produced = [await imageBytesToHighResPng(media.bytes, media.contentType, filename)];
+          }
+        }
+
+        if (cancelled) {
+          produced.forEach((img) => {
+            if (typeof URL.revokeObjectURL === 'function' && img.objectUrl.startsWith('blob:')) {
+              URL.revokeObjectURL(img.objectUrl);
+            }
+          });
+          return;
+        }
+
+        setRenderedImages((prev) => {
+          prev.forEach((img) => {
+            if (typeof URL.revokeObjectURL === 'function' && img.objectUrl.startsWith('blob:')) {
+              URL.revokeObjectURL(img.objectUrl);
+            }
+          });
+          return produced;
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setImageError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to render submission as high-resolution images',
+          );
+          setRenderedImages([]);
+        }
+      } finally {
+        if (!cancelled) {
+          setRenderingImages(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDisplayMode, currentItem, loading, renderNonce]);
+
+  const handleToggleRound = async (nextRound: SubmissionRound) => {
+    if (!activeEvent || !isAdmin || updatingConfig) return;
+    if (activeRound === nextRound) return;
+    setUpdatingConfig(true);
+    setError(null);
+    try {
+      await upsertEvent({ id: activeEvent.id, chronicles_round: nextRound });
+      await refreshEvents();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed updating Kakatiya Chronicles round');
+    } finally {
+      setUpdatingConfig(false);
+    }
+  };
+
+  const handleToggleDisplayMode = async (nextMode: ChroniclesDisplayMode) => {
+    if (!activeEvent || !isAdmin || updatingConfig) return;
+    if (activeDisplayMode === nextMode) return;
+    setUpdatingConfig(true);
+    setError(null);
+    try {
+      await upsertEvent({ id: activeEvent.id, chronicles_display_mode: nextMode });
+      await refreshEvents();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed updating Kakatiya Chronicles display mode',
+      );
+    } finally {
+      setUpdatingConfig(false);
+    }
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -114,7 +245,15 @@ export function KakatiyaChroniclesPage() {
           </div>
 
           {chroniclesEvents.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', maxWidth: '100%', width: 'min(100%, 480px)' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                flexWrap: 'wrap',
+                maxWidth: '100%',
+              }}
+            >
               <label htmlFor="chronicles-event-select" style={{ fontSize: '13px', fontWeight: 600 }}>
                 Source Event:
               </label>
@@ -124,7 +263,6 @@ export function KakatiyaChroniclesPage() {
                 value={activeEventId}
                 onChange={(e) => {
                   setActiveEventId(e.target.value);
-                  setActiveRound('prelims');
                 }}
               >
                 {chroniclesEvents.map((ev) => (
@@ -134,17 +272,60 @@ export function KakatiyaChroniclesPage() {
                 ))}
               </select>
 
-              {activeEvent?.round_mode === 'prelims_and_finals' && (
-                <select
-                  aria-label="Chronicles Round"
-                  className="select"
-                  style={{ width: 'min(100%, 160px)' }}
-                  value={activeRound}
-                  onChange={(e) => setActiveRound(e.target.value as SubmissionRound)}
+              {activeEvent?.round_mode === 'prelims_and_finals' &&
+                (isAdmin ? (
+                  <div
+                    className="plasma-subtabs"
+                    role="group"
+                    aria-label="Chronicles Round Toggle"
+                  >
+                    <button
+                      type="button"
+                      disabled={updatingConfig}
+                      className={`plasma-subtab ${activeRound === 'prelims' ? 'active' : ''}`}
+                      aria-pressed={activeRound === 'prelims'}
+                      onClick={() => handleToggleRound('prelims')}
+                    >
+                      Prelims
+                    </button>
+                    <button
+                      type="button"
+                      disabled={updatingConfig}
+                      className={`plasma-subtab ${activeRound === 'finals' ? 'active' : ''}`}
+                      aria-pressed={activeRound === 'finals'}
+                      onClick={() => handleToggleRound('finals')}
+                    >
+                      Finals
+                    </button>
+                  </div>
+                ) : (
+                  <span className="status-badge info">
+                    Round: {activeRound === 'finals' ? 'Finals' : 'Prelims'}
+                  </span>
+                ))}
+
+              {isAdmin && activeEvent && (
+                <button
+                  type="button"
+                  disabled={updatingConfig}
+                  className={`btn btn-sm ${activeDisplayMode === 'image' ? 'btn-primary' : ''}`}
+                  aria-pressed={activeDisplayMode === 'image'}
+                  onClick={() =>
+                    handleToggleDisplayMode(
+                      activeDisplayMode === 'image' ? 'structured_text' : 'image',
+                    )
+                  }
                 >
-                  <option value="prelims">Prelims Round</option>
-                  <option value="finals">Finals Round</option>
-                </select>
+                  {activeDisplayMode === 'image' ? (
+                    <>
+                      <ImageIcon size={14} aria-hidden="true" /> Display: High-Res Image
+                    </>
+                  ) : (
+                    <>
+                      <FileText size={14} aria-hidden="true" /> Display: Text &amp; Media
+                    </>
+                  )}
+                </button>
               )}
             </div>
           )}
@@ -206,7 +387,8 @@ export function KakatiyaChroniclesPage() {
                       padding: '10px',
                       borderRadius: '6px',
                       border: active ? '2px solid var(--primary)' : '1px solid var(--border)',
-                      background: active ? 'var(--primary-soft)' : '#ffffff',
+                      background: active ? 'var(--primary-soft)' : 'var(--surface)',
+                      color: 'var(--text)',
                       cursor: 'pointer',
                     }}
                   >
@@ -280,19 +462,31 @@ export function KakatiyaChroniclesPage() {
                     {currentItem.submission_round})
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${currentItem.structured_status !== 'ready' ? 'btn-primary' : ''}`}
-                  disabled={extracting}
-                  onClick={() => handleExtractOnDemand(true)}
-                >
-                  <Sparkles size={14} />
-                  {extracting
-                    ? 'Extracting...'
-                    : currentItem.structured_status === 'ready'
-                      ? 'Re-extract Paragraphs & Lists'
-                      : 'Extract Paragraphs & Lists'}
-                </button>
+                {activeDisplayMode === 'image' ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={renderingImages}
+                    onClick={() => setRenderNonce((n) => n + 1)}
+                  >
+                    <RefreshCw size={14} aria-hidden="true" />
+                    {renderingImages ? 'Rendering Images...' : 'Re-render High-Res Images'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${currentItem.structured_status !== 'ready' ? 'btn-primary' : ''}`}
+                    disabled={extracting}
+                    onClick={() => handleExtractOnDemand(true)}
+                  >
+                    <Sparkles size={14} />
+                    {extracting
+                      ? 'Extracting...'
+                      : currentItem.structured_status === 'ready'
+                        ? 'Re-extract Paragraphs & Lists'
+                        : 'Extract Paragraphs & Lists'}
+                  </button>
+                )}
               </div>
 
               <StructuredCopyReader
@@ -300,6 +494,11 @@ export function KakatiyaChroniclesPage() {
                 status={currentItem.structured_status}
                 driveFileId={currentItem.drive_file_id}
                 previewUrl={currentItem.drive_preview_url}
+                submissionId={currentItem.submission_id}
+                displayMode={activeDisplayMode}
+                renderedImages={renderedImages}
+                imageLoading={renderingImages}
+                imageError={imageError}
                 submissionMeta={{
                   title: currentItem.title,
                   authorsText:

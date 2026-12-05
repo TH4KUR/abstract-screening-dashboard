@@ -160,7 +160,8 @@ export function TeamHeadSidebar({
                 padding: '10px',
                 borderRadius: '6px',
                 border: active ? '2px solid var(--primary)' : '1px solid var(--border)',
-                background: active ? 'var(--primary-soft)' : '#ffffff',
+                background: active ? 'var(--primary-soft)' : 'var(--surface)',
+                color: 'var(--text)',
                 cursor: 'pointer',
               }}
             >
@@ -178,7 +179,8 @@ export function TeamHeadSidebar({
                   style={{
                     fontSize: '11px',
                     fontWeight: 700,
-                    background: '#eef5f7',
+                    background: 'var(--surface-subtle)',
+                    color: 'var(--primary-ink)',
                     padding: '2px 6px',
                     borderRadius: '4px',
                   }}

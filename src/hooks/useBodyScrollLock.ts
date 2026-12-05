@@ -7,6 +7,10 @@ function lockBodyScroll() {
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
   if (activeLockCount === 0) {
     savedScrollY = window.scrollY || window.pageYOffset || 0;
+    const scrollbarWidth = Math.max(0, window.innerWidth - document.documentElement.clientWidth);
+    if (scrollbarWidth > 0) {
+      document.body.style.paddingRight = `${scrollbarWidth}px`;
+    }
     document.documentElement.classList.add('modal-scroll-locked');
     document.body.classList.add('modal-scroll-locked');
     document.body.style.top = `-${savedScrollY}px`;
@@ -22,6 +26,7 @@ function unlockBodyScroll() {
     document.documentElement.classList.remove('modal-scroll-locked');
     document.body.classList.remove('modal-scroll-locked');
     document.body.style.top = '';
+    document.body.style.paddingRight = '';
     if (savedScrollY > 0 && typeof window.scrollTo === 'function') {
       try {
         window.scrollTo(0, savedScrollY);
@@ -54,6 +59,7 @@ export function resetBodyScrollLockForTest(): void {
     document.documentElement.classList.remove('modal-scroll-locked');
     document.body.classList.remove('modal-scroll-locked');
     document.body.style.top = '';
+    document.body.style.paddingRight = '';
   }
 }
 

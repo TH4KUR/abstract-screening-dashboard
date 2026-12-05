@@ -64,3 +64,49 @@ export async function invokeEdgeFunction<T>(
   return data as T;
 }
 
+export async function invokeEdgeFunctionBinary(
+  functionName: string,
+  body?: unknown,
+): Promise<{ bytes: Uint8Array; contentType: string }> {
+  const supabase = getSupabaseClient();
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  const headers: Record<string, string> = {
+    apikey: ENV.SUPABASE_ANON_KEY,
+    'Content-Type': 'application/json',
+  };
+  if (session?.access_token) {
+    headers.Authorization = `Bearer ${session.access_token}`;
+  }
+
+  const resp = await fetch(
+    `${ENV.SUPABASE_URL.replace(/\/+$/, '')}/functions/v1/${functionName}`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body ?? {}),
+    },
+  );
+
+  if (!resp.ok) {
+    let message = `Request to ${functionName} failed (${resp.status})`;
+    let code: string | undefined;
+    try {
+      const parsed = (await resp.json()) as { error?: string; code?: string };
+      if (parsed?.error) message = parsed.error;
+      if (typeof parsed?.code === 'string') code = parsed.code;
+    } catch {
+      // Ignore non-JSON body
+    }
+    throw new EdgeFunctionError(message, resp.status, code);
+  }
+
+  const buf = await resp.arrayBuffer();
+  return {
+    bytes: new Uint8Array(buf),
+    contentType: resp.headers.get('Content-Type') ?? 'application/octet-stream',
+  };
+}
+

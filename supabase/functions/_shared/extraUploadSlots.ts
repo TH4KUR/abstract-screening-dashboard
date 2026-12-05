@@ -8,6 +8,8 @@ export interface ServerExtraUploadSlotConfig {
   heading: string;
   required: boolean;
   judges_can_view: boolean;
+  include_in_prelims: boolean;
+  include_in_finals: boolean;
   accepted_extensions: string[];
   max_file_size_bytes: number;
 }
@@ -33,52 +35,62 @@ const DEFAULT_EXTRA_EXTENSIONS = [
 
 export function resolveServerExtraUploadSlots(
   event: Record<string, unknown>,
+  round?: 'prelims' | 'finals',
 ): ServerExtraUploadSlotConfig[] {
   const rawSlots = event.extra_upload_slots;
-  if (Array.isArray(rawSlots) && rawSlots.length > 0) {
-    return rawSlots.map((raw, idx) => {
-      const slot = raw as Record<string, unknown>;
-      const exts = Array.isArray(slot.accepted_extensions) && slot.accepted_extensions.length > 0
-        ? slot.accepted_extensions.map((e) => String(e))
-        : DEFAULT_EXTRA_EXTENSIONS;
-      return {
-        id: String(slot.id ?? `slot-${idx + 1}`).trim() || `slot-${idx + 1}`,
-        heading: String(slot.heading ?? '').trim() || `Additional File ${idx + 1}`,
-        required: Boolean(slot.required),
-        judges_can_view: slot.judges_can_view !== false,
-        accepted_extensions: exts,
-        max_file_size_bytes: Number(slot.max_file_size_bytes || 10 * 1024 * 1024),
-      };
-    });
-  }
+  const normalizedSlots: ServerExtraUploadSlotConfig[] =
+    Array.isArray(rawSlots) && rawSlots.length > 0
+      ? rawSlots.map((raw, idx) => {
+          const slot = raw as Record<string, unknown>;
+          const exts =
+            Array.isArray(slot.accepted_extensions) && slot.accepted_extensions.length > 0
+              ? slot.accepted_extensions.map((e) => String(e))
+              : DEFAULT_EXTRA_EXTENSIONS;
+          return {
+            id: String(slot.id ?? `slot-${idx + 1}`).trim() || `slot-${idx + 1}`,
+            heading: String(slot.heading ?? '').trim() || `Additional File ${idx + 1}`,
+            required: Boolean(slot.required),
+            judges_can_view: slot.judges_can_view !== false,
+            include_in_prelims: slot.include_in_prelims !== false,
+            include_in_finals: slot.include_in_finals !== false,
+            accepted_extensions: exts,
+            max_file_size_bytes: Number(slot.max_file_size_bytes || 10 * 1024 * 1024),
+          };
+        })
+      : event.extra_upload_enabled
+        ? [
+            {
+              id: 'slot-1',
+              heading: String(event.extra_upload_heading ?? '').trim() || 'Additional Files',
+              required: Boolean(event.extra_upload_required),
+              judges_can_view: true,
+              include_in_prelims: true,
+              include_in_finals: true,
+              accepted_extensions:
+                Array.isArray(event.extra_upload_accepted_extensions) &&
+                event.extra_upload_accepted_extensions.length > 0
+                  ? event.extra_upload_accepted_extensions.map((e) => String(e))
+                  : DEFAULT_EXTRA_EXTENSIONS,
+              max_file_size_bytes: Number(
+                event.extra_upload_max_file_size_bytes || 10 * 1024 * 1024,
+              ),
+            },
+          ]
+        : [];
 
-  if (!event.extra_upload_enabled) return [];
-
-  const legacyExts =
-    Array.isArray(event.extra_upload_accepted_extensions) &&
-    event.extra_upload_accepted_extensions.length > 0
-      ? event.extra_upload_accepted_extensions.map((e) => String(e))
-      : DEFAULT_EXTRA_EXTENSIONS;
-
-  return [
-    {
-      id: 'slot-1',
-      heading: String(event.extra_upload_heading ?? '').trim() || 'Additional Files',
-      required: Boolean(event.extra_upload_required),
-      judges_can_view: true,
-      accepted_extensions: legacyExts,
-      max_file_size_bytes: Number(event.extra_upload_max_file_size_bytes || 10 * 1024 * 1024),
-    },
-  ];
+  if (!round) return normalizedSlots;
+  return normalizedSlots.filter((slot) =>
+    round === 'finals' ? slot.include_in_finals : slot.include_in_prelims,
+  );
 }
 
 export async function extractAndValidateExtraUploads(
   formData: FormData | null,
   event: Record<string, unknown>,
-  options: { enforceRequired?: boolean } = {},
+  options: { enforceRequired?: boolean; submissionRound?: 'prelims' | 'finals' } = {},
 ): Promise<ValidatedExtraUploadItem[]> {
   const enforceRequired = options.enforceRequired !== false;
-  const slots = resolveServerExtraUploadSlots(event);
+  const slots = resolveServerExtraUploadSlots(event, options.submissionRound);
   const fileBySlotKey = new Map<string, File>();
 
   if (formData) {

@@ -205,6 +205,7 @@ describe('Drive Naming Helpers, Blinded No-PII Declaration, Drive Folder Links &
   it('allows Admins to preview and sync delegates from an External Supabase Delegate Connector', async () => {
     render(<ParticipantImport />);
 
+    fireEvent.click(screen.getByRole('button', { name: /External DB Connectors/i }));
     expect(screen.getByText(/Connect Existing Supabase Delegate Table/i)).toBeTruthy();
     await screen.findByText('Kriti Registration Portal (Demo)');
 

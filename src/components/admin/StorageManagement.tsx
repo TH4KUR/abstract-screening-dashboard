@@ -1,12 +1,25 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, ExternalLink, FolderKey, HardDrive, Lock, Pencil, Plus, RefreshCw, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  FolderKey,
+  HardDrive,
+  Lock,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useDialogA11y } from '../../hooks/useDialogA11y';
 import {
   acknowledgeStorageAlert,
   activateStorageNode,
   deactivateStorageNode,
+  deleteStorageNode,
   fetchStorageOverview,
   refreshStorageUsage,
   registerStorageNode,
@@ -20,6 +33,7 @@ import { StorageNode } from '../../types/domain';
 import { buildDriveFolderUrl, parseDriveFolderIdClient } from '../../utils/driveUrl';
 import { copyPlainText } from '../../utils/clipboard';
 import { formatBytes } from '../../utils/fileValidation';
+import { ConfirmModal } from '../common/ConfirmModal';
 import { StatusBadge } from '../common/StatusBadge';
 
 export function StorageManagement() {
@@ -28,6 +42,12 @@ export function StorageManagement() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [subTab, setSubTab] = useState<'thresholds_alerts' | 'routing_logs' | 'node_files'>(
+    'thresholds_alerts',
+  );
+  const [deletingNode, setDeletingNode] = useState<{ node: StorageNode; fileCount: number } | null>(
+    null,
+  );
 
   const [thresholds, setThresholds] = useState({
     info_threshold_pct: 70,
@@ -159,6 +179,15 @@ export function StorageManagement() {
     }, 'Storage node registered. Configure the Edge Function secrets shown below before activating.');
   };
 
+  const handleConfirmDeleteNode = async () => {
+    if (!deletingNode) return;
+    const target = deletingNode.node;
+    await runAction(async () => {
+      await deleteStorageNode(target.id);
+      setDeletingNode(null);
+    }, `Removed storage node "${target.node_name}" (${target.node_key}).`);
+  };
+
   const buildSecretsCliCommand = (nodeKey: string, folderOrBucket: string, provider: 'google_drive' | 'supabase') => {
     const keyUpper = nodeKey.toUpperCase();
     if (provider === 'google_drive') {
@@ -245,7 +274,7 @@ export function StorageManagement() {
             style={{
               padding: '14px',
               borderRadius: '8px',
-              background: '#f8fafb',
+              background: 'var(--surface-subtle)',
               border: '1px solid var(--border)',
               marginBottom: '16px',
             }}
@@ -357,8 +386,56 @@ export function StorageManagement() {
           </form>
         )}
 
+        {overview && (() => {
+          const activeNodes = overview.nodes.filter((n) => n.is_active).length;
+          const totalUsed = overview.nodes.reduce((sum, n) => sum + (n.used_storage_bytes || 0), 0);
+          const totalCap = overview.nodes.reduce((sum, n) => sum + (n.capacity_limit_bytes || 0), 0);
+          const totalPct = totalCap > 0 ? Math.min(100, (totalUsed / totalCap) * 100) : 0;
+          const openAlerts = overview.alerts.filter((a) => !a.acknowledged).length;
+          return (
+            <div className="plasma-kpi-grid" style={{ marginBottom: '14px' }}>
+              <div className="plasma-kpi-card">
+                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>Active / Total Nodes</div>
+                <div style={{ fontSize: '1.2rem', fontWeight: 700, color: 'var(--primary)' }}>
+                  {activeNodes} / {overview.nodes.length}
+                </div>
+              </div>
+              <div className="plasma-kpi-card">
+                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>Aggregate Usage</div>
+                <div style={{ fontSize: '1.05rem', fontWeight: 700, marginBottom: '4px' }}>
+                  {formatBytes(totalUsed)} / {formatBytes(totalCap)} ({totalPct.toFixed(1)}%)
+                </div>
+                <div className="plasma-meter">
+                  <div className="plasma-meter-fill" style={{ width: `${totalPct}%` }} />
+                </div>
+              </div>
+              <div className="plasma-kpi-card">
+                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>Files Routed</div>
+                <div style={{ fontSize: '1.2rem', fontWeight: 700 }}>{overview.files.length}</div>
+              </div>
+              <div className="plasma-kpi-card">
+                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>Open Alerts</div>
+                <div
+                  style={{
+                    fontSize: '1.2rem',
+                    fontWeight: 700,
+                    color: openAlerts > 0 ? 'var(--warning)' : 'var(--success)',
+                  }}
+                >
+                  {openAlerts}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {loading || !overview ? (
-          <div>Loading storage nodes...</div>
+          <div className="table-skeleton" role="status" aria-live="polite" aria-label="Loading storage nodes">
+            <div className="table-skeleton-row" />
+            <div className="table-skeleton-row" />
+            <div className="table-skeleton-row" />
+            <span className="sr-only">Loading storage nodes...</span>
+          </div>
         ) : (
           <div className="table-wrap">
             <table className="data-table">
@@ -462,18 +539,11 @@ export function StorageManagement() {
                           {formatBytes(node.used_storage_bytes)} /{' '}
                           {formatBytes(node.capacity_limit_bytes)} ({pct.toFixed(1)}%)
                         </div>
-                        <div
-                          style={{
-                            height: '8px',
-                            background: '#e6ecef',
-                            borderRadius: '4px',
-                            overflow: 'hidden',
-                          }}
-                        >
+                        <div className="plasma-meter">
                           <div
+                            className="plasma-meter-fill"
                             style={{
                               width: `${pct}%`,
-                              height: '100%',
                               background:
                                 pct >= thresholds.stop_threshold_pct
                                   ? 'var(--error)'
@@ -531,6 +601,24 @@ export function StorageManagement() {
                               Activate
                             </button>
                           )}
+
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            disabled={node.is_active || fileCount > 0 || busy}
+                            aria-label={`Remove ${node.node_name}`}
+                            title={
+                              node.is_active
+                                ? 'Deactivate this storage node before removing it'
+                                : fileCount > 0
+                                  ? `Cannot remove while ${fileCount} stored file(s) reference this node`
+                                  : 'Remove this unused storage node'
+                            }
+                            onClick={() => setDeletingNode({ node, fileCount })}
+                          >
+                            <Trash2 size={13} aria-hidden="true" />
+                            Remove
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -680,7 +768,7 @@ export function StorageManagement() {
               {/* Required Backend Edge Function Secrets Snippet */}
               <div
                 style={{
-                  background: '#f4f8f9',
+                  background: 'var(--surface-subtle)',
                   border: '1px solid var(--border)',
                   borderRadius: '6px',
                   padding: '12px',
@@ -754,147 +842,260 @@ export function StorageManagement() {
           document.body,
         )}
 
-      {/* Configurable Capacity Thresholds */}
+      {/* Organized Secondary Panels: Thresholds & Alerts | Routing History | Node Files */}
       <div className="card">
-        <div className="section-header">
-          <h3 style={{ fontSize: '15px' }}>Capacity Alert & Routing Thresholds (%)</h3>
+        <div className="section-header" style={{ marginBottom: '12px' }}>
+          <h3 style={{ fontSize: '15px' }}>Operations, Thresholds &amp; Diagnostics</h3>
+          <div className="plasma-subtabs" role="tablist" aria-label="Storage Diagnostics Views">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'thresholds_alerts'}
+              className={`plasma-subtab ${subTab === 'thresholds_alerts' ? 'active' : ''}`}
+              onClick={() => setSubTab('thresholds_alerts')}
+            >
+              Thresholds &amp; Alerts ({overview?.alerts.filter((a) => !a.acknowledged).length ?? 0})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'routing_logs'}
+              className={`plasma-subtab ${subTab === 'routing_logs' ? 'active' : ''}`}
+              onClick={() => setSubTab('routing_logs')}
+            >
+              Routing History ({overview?.logs.length ?? 0})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'node_files'}
+              className={`plasma-subtab ${subTab === 'node_files' ? 'active' : ''}`}
+              onClick={() => setSubTab('node_files')}
+            >
+              Files on Nodes ({overview?.files.length ?? 0})
+            </button>
+          </div>
         </div>
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-            gap: '12px',
-            alignItems: 'end',
-          }}
-        >
-          <div>
-            <label className="field-label">Info Notice (%)</label>
-            <input
-              type="number"
-              className="input"
-              value={thresholds.info_threshold_pct}
-              onChange={(e) =>
-                setThresholds({ ...thresholds, info_threshold_pct: Number(e.target.value) })
-              }
-            />
-          </div>
-          <div>
-            <label className="field-label">Warning (%)</label>
-            <input
-              type="number"
-              className="input"
-              value={thresholds.warning_threshold_pct}
-              onChange={(e) =>
-                setThresholds({ ...thresholds, warning_threshold_pct: Number(e.target.value) })
-              }
-            />
-          </div>
-          <div>
-            <label className="field-label">Recommend Standby (%)</label>
-            <input
-              type="number"
-              className="input"
-              value={thresholds.recommend_threshold_pct}
-              onChange={(e) =>
-                setThresholds({ ...thresholds, recommend_threshold_pct: Number(e.target.value) })
-              }
-            />
-          </div>
-          <div>
-            <label className="field-label">Stop Routing (%)</label>
-            <input
-              type="number"
-              className="input"
-              value={thresholds.stop_threshold_pct}
-              onChange={(e) =>
-                setThresholds({ ...thresholds, stop_threshold_pct: Number(e.target.value) })
-              }
-            />
-          </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={busy}
-            onClick={() =>
-              runAction(() => updateStorageThresholds(thresholds), 'Storage thresholds updated.')
-            }
-          >
-            Save Thresholds
-          </button>
-        </div>
-      </div>
 
-      {/* Alerts & Routing History */}
-      {overview && (
-        <div className="grid-auto-charts">
-          <div className="card">
-            <div className="section-header">
-              <h3 style={{ fontSize: '15px' }}>Storage Alerts</h3>
+        {subTab === 'thresholds_alerts' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div>
+              <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>
+                Capacity Alert &amp; Routing Thresholds (%)
+              </div>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                  gap: '12px',
+                  alignItems: 'end',
+                }}
+              >
+                <div>
+                  <label className="field-label">Info Notice (%)</label>
+                  <input
+                    type="number"
+                    className="input"
+                    value={thresholds.info_threshold_pct}
+                    onChange={(e) =>
+                      setThresholds({ ...thresholds, info_threshold_pct: Number(e.target.value) })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="field-label">Warning (%)</label>
+                  <input
+                    type="number"
+                    className="input"
+                    value={thresholds.warning_threshold_pct}
+                    onChange={(e) =>
+                      setThresholds({
+                        ...thresholds,
+                        warning_threshold_pct: Number(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="field-label">Recommend Standby (%)</label>
+                  <input
+                    type="number"
+                    className="input"
+                    value={thresholds.recommend_threshold_pct}
+                    onChange={(e) =>
+                      setThresholds({
+                        ...thresholds,
+                        recommend_threshold_pct: Number(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="field-label">Stop Routing (%)</label>
+                  <input
+                    type="number"
+                    className="input"
+                    value={thresholds.stop_threshold_pct}
+                    onChange={(e) =>
+                      setThresholds({ ...thresholds, stop_threshold_pct: Number(e.target.value) })
+                    }
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={() =>
+                    runAction(
+                      () => updateStorageThresholds(thresholds),
+                      'Storage thresholds updated.',
+                    )
+                  }
+                >
+                  Save Thresholds
+                </button>
+              </div>
             </div>
-            {overview.alerts.length === 0 ? (
-              <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>No storage alerts.</div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {overview.alerts.map((al) => (
-                  <div
-                    key={al.id}
-                    className={`alert ${al.severity === 'critical' ? 'error' : al.severity}`}
-                    style={{ marginBottom: 0, display: 'flex', justifyContent: 'space-between', gap: '10px' }}
-                  >
-                    <div>
-                      <div>{al.message}</div>
-                      <div style={{ fontSize: '11px', opacity: 0.8 }}>
-                        {new Date(al.created_at).toLocaleString()}
-                      </div>
-                    </div>
-                    {!al.acknowledged && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() =>
-                          runAction(() => acknowledgeStorageAlert(al.id), 'Alert acknowledged.')
-                        }
-                      >
-                        Ack
-                      </button>
-                    )}
+
+            {overview && (
+              <div>
+                <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '8px' }}>
+                  Storage Alerts
+                </div>
+                {overview.alerts.length === 0 ? (
+                  <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+                    No storage alerts.
                   </div>
-                ))}
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {overview.alerts.map((al) => (
+                      <div
+                        key={al.id}
+                        className={`alert ${al.severity === 'critical' ? 'error' : al.severity}`}
+                        style={{
+                          marginBottom: 0,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          gap: '10px',
+                        }}
+                      >
+                        <div>
+                          <div>{al.message}</div>
+                          <div style={{ fontSize: '11px', opacity: 0.8 }}>
+                            {new Date(al.created_at).toLocaleString()}
+                          </div>
+                        </div>
+                        {!al.acknowledged && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() =>
+                              runAction(
+                                () => acknowledgeStorageAlert(al.id),
+                                'Alert acknowledged.',
+                              )
+                            }
+                          >
+                            Ack
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
+        )}
 
-          <div className="card">
-            <div className="section-header">
-              <h3 style={{ fontSize: '15px' }}>Routing History</h3>
-            </div>
-            <div className="table-wrap" style={{ maxHeight: '280px' }}>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Action</th>
-                    <th>Delta</th>
-                    <th>Util %</th>
-                    <th>Time</th>
+        {subTab === 'routing_logs' && overview && (
+          <div className="table-wrap" style={{ maxHeight: '320px' }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>Delta</th>
+                  <th>Util %</th>
+                  <th>Details</th>
+                  <th>Time</th>
+                </tr>
+              </thead>
+              <tbody>
+                {overview.logs.map((lg) => (
+                  <tr key={lg.id}>
+                    <td>
+                      <span className="plasma-code-chip">{lg.action}</span>
+                    </td>
+                    <td>{lg.bytes_delta ? formatBytes(lg.bytes_delta) : '—'}</td>
+                    <td>{lg.utilization_pct !== null ? `${lg.utilization_pct}%` : '—'}</td>
+                    <td style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                      {lg.details ? JSON.stringify(lg.details) : '—'}
+                    </td>
+                    <td style={{ fontSize: '11.5px', whiteSpace: 'nowrap' }}>
+                      {new Date(lg.created_at).toLocaleString()}
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {overview.logs.map((lg) => (
-                    <tr key={lg.id}>
-                      <td>{lg.action}</td>
-                      <td>{lg.bytes_delta ? formatBytes(lg.bytes_delta) : '—'}</td>
-                      <td>{lg.utilization_pct !== null ? `${lg.utilization_pct}%` : '—'}</td>
-                      <td style={{ fontSize: '11px' }}>
-                        {new Date(lg.created_at).toLocaleString()}
+                ))}
+                {overview.logs.length === 0 && (
+                  <tr>
+                    <td colSpan={5} style={{ textAlign: 'center', padding: '16px' }}>
+                      No routing logs recorded yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {subTab === 'node_files' && overview && (
+          <div className="table-wrap" style={{ maxHeight: '320px' }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Node</th>
+                  <th>File</th>
+                  <th>Size</th>
+                  <th>Uploaded</th>
+                </tr>
+              </thead>
+              <tbody>
+                {overview.files.map((f) => {
+                  const nodeObj = overview.nodes.find((n) => n.id === f.storage_node_id);
+                  return (
+                    <tr key={f.id}>
+                      <td>{nodeObj?.node_name ?? f.storage_node_id}</td>
+                      <td>{f.original_filename}</td>
+                      <td>{formatBytes(f.file_size_bytes)}</td>
+                      <td style={{ fontSize: '11.5px' }}>
+                        {new Date(f.uploaded_at).toLocaleString()}
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  );
+                })}
+                {overview.files.length === 0 && (
+                  <tr>
+                    <td colSpan={4} style={{ textAlign: 'center', padding: '16px' }}>
+                      No files stored on nodes yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
           </div>
-        </div>
-      )}
+        )}
+      </div>
+
+      <ConfirmModal
+        open={deletingNode !== null}
+        title="Remove Storage Node"
+        description={`Remove deactivated storage node "${deletingNode?.node.node_name}" (${deletingNode?.node.node_key})? Historical routing logs will remain in the audit trail. This does not delete any files inside Google Drive.`}
+        confirmLabel="Remove Node"
+        variant="danger"
+        busy={busy}
+        onCancel={() => setDeletingNode(null)}
+        onConfirm={handleConfirmDeleteNode}
+      />
     </div>
   );
 }

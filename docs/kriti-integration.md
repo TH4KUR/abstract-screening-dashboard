@@ -90,7 +90,7 @@ Answers `{ "ok": true, "results": [{ "external_ref": "…", "event_key": "…", 
 
 ## Setup checklist
 
-1. `npx supabase db push --remote` (migration `0016_external_submission_refs.sql`).
+1. `npx supabase db push --remote` (migration `0017_external_submission_refs.sql`).
 2. Set `KRITI_INGEST_SECRET` (the same value goes in the KRITI site's Vercel env as `SCREENING_SHARED_SECRET`).
 3. For Drive videos, set `KRITI_DRIVE_FOLDER_ID` to the KRITI site's `STORAGE_NODE_A_DRIVE_FOLDER_ID` (the folder its
    per-event upload folders live in). Set `KRITI_DRIVE_NODE_KEY` only if that Drive account is not `node_a`.

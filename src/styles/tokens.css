@@ -1,38 +1,104 @@
 :root {
-  /* Retained directly from reference repository visual design language */
+  color-scheme: light;
+  /* KDE Plasma Breeze Light + #1f7e8c / #32b8c6 brand palette */
   --primary: #1f7e8c;
+  --primary-hover: #17626d;
   --primary-light: #32b8c6;
-  --primary-soft: #f0f8fa;
-  --background: #f5f5f5;
+  --primary-ink: #17626d;
+  --primary-soft: rgba(31, 126, 140, 0.1);
+  --background: #eff2f5;
   --surface: #ffffff;
-  --text: #134252;
-  --text-muted: #4a5f6b;
-  --border: #cfd8dc;
+  --surface-subtle: #f6f8fa;
+  --event-card-alt: #eef4f8;
+  --surface-elevated: rgba(255, 255, 255, 0.9);
+  --text: #1c2e38;
+  --text-muted: #566873;
+  --border: #d5dde3;
+  --border-hairline: #edf1f4;
+  --table-head-bg: #eef3f6;
+  --table-row-hover: #e9f5f7;
+  --track-bg: #e2e8ee;
+  --neutral-bg: #eef2f5;
+  --neutral-text: #455a64;
+  --neutral-border: #d5dde3;
+  --chart-grid: #dce4ea;
+  --chart-text: #566873;
+  --chart-tooltip-bg: #ffffff;
+  --chart-tooltip-border: #d5dde3;
   --success: #2ecc71;
-  --success-bg: #d4edda;
-  --success-text: #155724;
-  --success-border: #c3e6cb;
+  --success-bg: rgba(39, 174, 96, 0.13);
+  --success-card-bg: #f4fbf7;
+  --success-text: #146438;
+  --success-border: rgba(39, 174, 96, 0.3);
   --error: #c0392b;
-  --error-bg: #f8d7da;
-  --error-text: #721c24;
-  --error-border: #f5c6cb;
+  --error-bg: rgba(192, 57, 43, 0.12);
+  --error-text: #8b2117;
+  --error-border: rgba(192, 57, 43, 0.28);
   --warning: #f39c12;
-  --warning-bg: #fff3cd;
-  --warning-text: #6e4e02;
-  --warning-border: #ffeaa7;
-  --info-bg: #d1ecf1;
-  --info-text: #0c5460;
-  --info-border: #bee5eb;
+  --warning-bg: rgba(243, 156, 18, 0.15);
+  --warning-text: #7c5102;
+  --warning-border: rgba(243, 156, 18, 0.34);
+  --info-bg: rgba(31, 126, 140, 0.12);
+  --info-text: #145b66;
+  --info-border: rgba(31, 126, 140, 0.28);
 
   --page-pad-x: clamp(12px, 2.2vw, 22px);
   --card-pad: clamp(14px, 2vw, 20px);
   --modal-pad: clamp(16px, 2.5vw, 22px);
 
-  --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.08);
-  --shadow-modal: 0 12px 32px rgba(19, 66, 82, 0.18);
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
+  --shadow-card: 0 2px 10px rgba(19, 42, 54, 0.06);
+  --shadow-modal: 0 14px 36px rgba(19, 42, 54, 0.2);
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
   --radius-pill: 9999px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  /* KDE Plasma Breeze Dark */
+  --primary: #299ead;
+  --primary-hover: #32b8c6;
+  --primary-light: #4cd4e2;
+  --primary-ink: #5ce1ef;
+  --primary-soft: rgba(50, 184, 198, 0.15);
+  --background: #171c21;
+  --surface: #20272e;
+  --surface-subtle: #1b2228;
+  --event-card-alt: #252e37;
+  --surface-elevated: rgba(36, 44, 52, 0.92);
+  --text: #eff0f1;
+  --text-muted: #9da8b3;
+  --border: #323d47;
+  --border-hairline: #2a333d;
+  --table-head-bg: #1c232a;
+  --table-row-hover: #25363f;
+  --track-bg: #313b46;
+  --neutral-bg: #2a333c;
+  --neutral-text: #c2ccd4;
+  --neutral-border: #3a4652;
+  --chart-grid: #2f3943;
+  --chart-text: #9da8b3;
+  --chart-tooltip-bg: #242c34;
+  --chart-tooltip-border: #3a4652;
+  --success: #2ecc71;
+  --success-bg: rgba(46, 204, 113, 0.16);
+  --success-card-bg: #182b23;
+  --success-text: #6ee7a0;
+  --success-border: rgba(46, 204, 113, 0.34);
+  --error: #e74c3c;
+  --error-bg: rgba(231, 76, 60, 0.18);
+  --error-text: #ff9a8f;
+  --error-border: rgba(231, 76, 60, 0.36);
+  --warning: #f39c12;
+  --warning-bg: rgba(243, 156, 18, 0.18);
+  --warning-text: #f9cc72;
+  --warning-border: rgba(243, 156, 18, 0.36);
+  --info-bg: rgba(50, 184, 198, 0.16);
+  --info-text: #72e2ee;
+  --info-border: rgba(50, 184, 198, 0.34);
+
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.32);
+  --shadow-modal: 0 18px 44px rgba(0, 0, 0, 0.55);
 }
 

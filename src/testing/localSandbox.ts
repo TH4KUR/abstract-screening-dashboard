@@ -263,6 +263,8 @@ function createInitialState(): SandboxState {
       submission_type: 'document',
       preview_mode: 'drive_preview',
       expose_in_chronicles: true,
+      chronicles_display_mode: 'structured_text',
+      chronicles_round: 'prelims',
       requires_abstract_title: true,
       requires_department: true,
       accepted_extensions: ['.doc', '.docx'],
@@ -287,6 +289,8 @@ function createInitialState(): SandboxState {
       submission_type: 'document',
       preview_mode: 'drive_preview',
       expose_in_chronicles: true,
+      chronicles_display_mode: 'structured_text',
+      chronicles_round: 'prelims',
       requires_abstract_title: true,
       requires_department: true,
       accepted_extensions: ['.doc', '.docx'],
@@ -311,6 +315,8 @@ function createInitialState(): SandboxState {
       submission_type: 'video_link',
       preview_mode: 'drive_preview',
       expose_in_chronicles: false,
+      chronicles_display_mode: 'structured_text',
+      chronicles_round: 'prelims',
       requires_abstract_title: true,
       requires_department: true,
       accepted_extensions: [],
@@ -1007,6 +1013,8 @@ export const localSandbox = {
       submission_type: payload.submission_type ?? 'document',
       preview_mode: payload.preview_mode ?? 'drive_preview',
       expose_in_chronicles: payload.expose_in_chronicles ?? false,
+      chronicles_display_mode: payload.chronicles_display_mode ?? 'structured_text',
+      chronicles_round: payload.chronicles_round ?? 'prelims',
       requires_abstract_title: payload.requires_abstract_title ?? true,
       requires_department: payload.requires_department ?? true,
       accepted_extensions: payload.accepted_extensions ?? ['.doc', '.docx'],
@@ -1283,7 +1291,6 @@ export const localSandbox = {
         submission_round: s.submission_round,
         title: s.title,
         department: s.department,
-        blind_code: s.blind_code,
         status: s.status,
         submission_version: s.submission_version,
         is_locked: s.is_locked,
@@ -1326,14 +1333,14 @@ export const localSandbox = {
     file: File;
     extraFile?: File | null;
     extraFiles?: ExtraFileUploadInput[];
-  }): { submission: ParticipantSubmissionView; blind_code: string } {
+  }): { submission: ParticipantSubmissionView } {
     const profile = getCurrentProfile()!;
     const ev = state.events.find((e) => e.id === params.eventId);
     const canonicalDepartment = params.department ? normalizeDepartment(params.department) : null;
     if (ev?.requires_department !== false && !canonicalDepartment) {
       throw new Error('Please select a canonical medical college / hospital department.');
     }
-    const slots = resolveEventExtraUploadSlots(ev);
+    const slots = resolveEventExtraUploadSlots(ev, params.submissionRound);
     const incomingExtra =
       params.extraFiles && params.extraFiles.length > 0
         ? params.extraFiles
@@ -1405,14 +1412,12 @@ export const localSandbox = {
     }
 
     return {
-      blind_code: record.blind_code,
       submission: {
         id: record.id,
         event_id: record.event_id,
         submission_round: record.submission_round,
         title: record.title,
         department: record.department,
-        blind_code: record.blind_code,
         status: record.status,
         submission_version: record.submission_version,
         is_locked: record.is_locked,
@@ -1445,7 +1450,7 @@ export const localSandbox = {
     if (ev?.requires_department !== false && !canonicalDepartment) {
       throw new Error('Please select a canonical medical college / hospital department.');
     }
-    const slots = resolveEventExtraUploadSlots(ev);
+    const slots = resolveEventExtraUploadSlots(ev, params.submissionRound);
     const incomingExtra =
       params.extraFiles && params.extraFiles.length > 0
         ? params.extraFiles
@@ -1509,7 +1514,7 @@ export const localSandbox = {
     extraFiles?: ExtraFileUploadInput[];
     acknowledged?: boolean;
     onProgress?: (pct: number) => void;
-  }): { submission: ParticipantSubmissionView; blind_code: string } {
+  }): { submission: ParticipantSubmissionView } {
     const profile = getCurrentProfile()!;
     const ev = state.events.find((e) => e.id === params.eventId);
     const canonicalDepartment = params.department ? normalizeDepartment(params.department) : null;
@@ -1523,7 +1528,7 @@ export const localSandbox = {
     if (params.file.size > maxBytes) {
       throw new Error(`Video exceeds the maximum allowed size (${Math.round(maxBytes / (1024 * 1024))} MB).`);
     }
-    const slots = resolveEventExtraUploadSlots(ev);
+    const slots = resolveEventExtraUploadSlots(ev, params.submissionRound);
     const bySlot = new Map((params.extraFiles ?? []).map((entry) => [entry.slotKey, entry.file]));
     for (const slot of slots) {
       if (slot.required && !bySlot.has(slot.id)) {
@@ -1571,7 +1576,22 @@ export const localSandbox = {
       extra_files: builtExtraFiles,
     };
     state.submissions.push(record);
-    return { submission: record as unknown as ParticipantSubmissionView, blind_code: code };
+    return {
+      submission: {
+        id: record.id,
+        event_id: record.event_id,
+        submission_round: record.submission_round,
+        title: record.title,
+        department: record.department,
+        status: record.status,
+        submission_version: record.submission_version,
+        is_locked: record.is_locked,
+        drive_file_id: record.drive_file_id,
+        drive_url: record.drive_url,
+        submitted_at: record.submitted_at,
+        reopen_reason: null,
+      },
+    };
   },
 
   uploadLateExtraFiles(params: {
@@ -1589,7 +1609,7 @@ export const localSandbox = {
     if (!ev || ev.status !== 'active') {
       throw new Error('Event is not accepting additional uploads.');
     }
-    const slots = resolveEventExtraUploadSlots(ev);
+    const slots = resolveEventExtraUploadSlots(ev, sub.submission_round);
     const slotById = new Map(slots.map((s) => [s.id, s]));
     const existingKeys = new Set((sub.extra_files ?? []).map((ef) => ef.slot_key));
 
@@ -2045,6 +2065,9 @@ export const localSandbox = {
     requireSandboxChroniclesOrAdmin();
     const ev = state.events.find((e) => e.id === eventId);
     if (!ev || !ev.expose_in_chronicles) return [];
+    const configuredRound: SubmissionRound =
+      ev.round_mode === 'prelims_and_finals' ? (ev.chronicles_round ?? 'prelims') : 'prelims';
+    if (round !== configuredRound) return [];
     return state.submissions
       .filter((s) => {
         if (s.event_id !== eventId || s.submission_round !== round) return false;
@@ -2083,6 +2106,9 @@ export const localSandbox = {
           structured_status: s.structured_status,
           structured_error: null,
           extraction_version: s.extraction_version ?? 2,
+          chronicles_display_mode: ev.chronicles_display_mode ?? 'structured_text',
+          chronicles_round: configuredRound,
+          original_filename: s.original_filename,
         };
       });
   },
@@ -2472,6 +2498,73 @@ export const localSandbox = {
       }));
   },
 
+  updateDelegateDetails(params: {
+    profileId: string;
+    fullName: string;
+    email: string;
+    phone?: string | null;
+    college?: string | null;
+    department?: string | null;
+    registrations: Array<{
+      eventId: string;
+      active: boolean;
+      teamName?: string | null;
+      teamRole?: string | null;
+    }>;
+  }): void {
+    requireSandboxAdmin();
+    const prof = state.profiles.find((p) => p.id === params.profileId);
+    if (!prof) throw new Error('Delegate profile not found.');
+
+    const cleanEmail = params.email.trim().toLowerCase();
+    const duplicate = state.profiles.find(
+      (p) => p.id !== params.profileId && p.email.toLowerCase() === cleanEmail,
+    );
+    if (duplicate) {
+      throw new Error(`Another profile already uses "${cleanEmail}".`);
+    }
+
+    prof.full_name = params.fullName.trim();
+    prof.email = cleanEmail;
+    prof.phone = params.phone?.trim() || null;
+    prof.college = params.college?.trim() || null;
+    prof.department = params.department?.trim() || null;
+
+    for (const patch of params.registrations) {
+      const existing = state.registrations.find(
+        (r) => r.profile_id === params.profileId && r.event_id === patch.eventId,
+      );
+      if (patch.active) {
+        if (existing) {
+          existing.status = 'active';
+          existing.team_name = patch.teamName?.trim() || null;
+          existing.team_role = patch.teamRole?.trim() || null;
+        } else {
+          state.registrations.push({
+            id: `reg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            event_id: patch.eventId,
+            profile_id: params.profileId,
+            registration_source: 'manual',
+            status: 'active',
+            is_finalist: false,
+            finalist_published: false,
+            finalist_published_at: null,
+            finalist_selected_at: null,
+            finalist_selection_method: null,
+            finalist_note: null,
+            team_id: null,
+            team_name: patch.teamName?.trim() || null,
+            team_role: patch.teamRole?.trim() || null,
+            team_members: null,
+            events: state.events.find((e) => e.id === patch.eventId),
+          });
+        }
+      } else if (existing && existing.status === 'active') {
+        existing.status = 'removed';
+      }
+    }
+  },
+
   getStorageOverview(): StorageOverviewResponse {
     const secretReadiness: StorageOverviewResponse['secretReadiness'] = {};
     for (const n of state.storageOverview.nodes) {
@@ -2530,6 +2623,99 @@ export const localSandbox = {
     if (n) {
       n.is_active = false;
       n.status = 'standby';
+    }
+  },
+
+  registerStorageNode(node: {
+    node_key: string;
+    provider_type: 'google_drive' | 'supabase';
+    node_name: string;
+    project_identifier: string;
+    bucket_or_folder_id: string;
+    capacity_limit_bytes: number;
+    priority: number;
+  }) {
+    requireSandboxAdmin();
+    const cleanKey = node.node_key.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    const created = {
+      id: `node-${Date.now()}`,
+      node_key: cleanKey,
+      provider_type: node.provider_type,
+      node_name: node.node_name.trim(),
+      project_identifier: node.project_identifier.trim(),
+      bucket_or_folder_id: node.bucket_or_folder_id.trim(),
+      capacity_limit_bytes: node.capacity_limit_bytes,
+      used_storage_bytes: 0,
+      priority: node.priority,
+      status: 'standby' as const,
+      is_active: false,
+      last_usage_check: new Date().toISOString(),
+    };
+    state.storageOverview.nodes.push(created);
+    state.storageOverview.logs.unshift({
+      id: `log-${Date.now()}`,
+      storage_node_id: created.id,
+      submission_id: null,
+      action: 'node_registered',
+      bytes_delta: 0,
+      utilization_pct: 0,
+      details: { node_key: cleanKey, node_name: created.node_name },
+      created_at: new Date().toISOString(),
+    });
+  },
+
+  deleteStorageNode(nodeId: string) {
+    requireSandboxAdmin();
+    const n = state.storageOverview.nodes.find((x) => x.id === nodeId);
+    if (!n) throw new Error('Storage node not found');
+    if (n.is_active) {
+      throw new Error('Deactivate this storage node before removing it.');
+    }
+    const fileCount = state.storageOverview.files.filter((f) => f.storage_node_id === nodeId).length;
+    if (fileCount > 0) {
+      throw new Error(
+        `Cannot remove "${n.node_name}" because ${fileCount} stored submission file(s) still reference it.`,
+      );
+    }
+    state.storageOverview.nodes = state.storageOverview.nodes.filter((x) => x.id !== nodeId);
+    state.storageOverview.logs.unshift({
+      id: `log-${Date.now()}`,
+      storage_node_id: null,
+      submission_id: null,
+      action: 'node_deleted',
+      bytes_delta: 0,
+      utilization_pct: null,
+      details: { deleted_node_id: nodeId, node_key: n.node_key, node_name: n.node_name },
+      created_at: new Date().toISOString(),
+    });
+  },
+
+  refreshStorageUsage() {
+    requireSandboxAdmin();
+    const now = new Date().toISOString();
+    for (const n of state.storageOverview.nodes) {
+      n.last_usage_check = now;
+    }
+  },
+
+  updateStorageThresholds(thresholds: {
+    info_threshold_pct: number;
+    warning_threshold_pct: number;
+    recommend_threshold_pct: number;
+    stop_threshold_pct: number;
+  }) {
+    requireSandboxAdmin();
+    state.storageOverview.config = {
+      ...state.storageOverview.config,
+      ...thresholds,
+    };
+  },
+
+  acknowledgeStorageAlert(alertId: string) {
+    requireSandboxAdmin();
+    const alert = state.storageOverview.alerts.find((a) => a.id === alertId);
+    if (alert) {
+      alert.acknowledged = true;
     }
   },
 
@@ -2710,6 +2896,101 @@ export const localSandbox = {
       rawCount: preview.rawCount,
       unknownEventNames: preview.unknownEventNames,
     };
+  },
+
+  async renderChroniclesPosterPreview(submissionId: string): Promise<
+    Array<{
+      pageNumber: number;
+      totalPages: number;
+      width: number;
+      height: number;
+      filename: string;
+      pngBlob: Blob;
+      objectUrl: string;
+    }>
+  > {
+    requireSandboxChroniclesOrAdmin();
+    const sub = state.submissions.find((s) => s.id === submissionId);
+    if (!sub) throw new Error('Submission not found');
+    const ev = state.events.find((e) => e.id === sub.event_id);
+    const prof = state.profiles.find((p) => p.id === sub.participant_id);
+    const width = 1600;
+    const height = 2260;
+
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.fillStyle = '#1f7e8c';
+        ctx.fillRect(0, 0, width, 240);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 48px sans-serif';
+        ctx.fillText(ev?.name ?? 'Poster Competition', 72, 110);
+        ctx.font = '28px sans-serif';
+        ctx.fillText(
+          `Kakatiya Chronicles High-Res Preview • ${sub.blind_code} (${sub.submission_round})`,
+          72,
+          172,
+        );
+        ctx.fillStyle = '#1c2e38';
+        ctx.font = 'bold 54px sans-serif';
+        ctx.fillText(sub.title.slice(0, 52), 72, 360);
+        ctx.fillStyle = '#566873';
+        ctx.font = '32px sans-serif';
+        ctx.fillText(
+          `${prof?.full_name ?? 'Delegate'} • ${sub.department ?? prof?.department ?? ''} • ${prof?.college ?? ''}`,
+          72,
+          440,
+        );
+        ctx.strokeStyle = '#32b8c6';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(72, 520, width - 144, 1520);
+        ctx.fillStyle = '#134252';
+        ctx.font = 'bold 40px sans-serif';
+        ctx.fillText(`High-Res PDF / Poster Render (${sub.original_filename})`, 120, 620);
+
+        const pngBlob = await new Promise<Blob>((resolve) => {
+          canvas.toBlob(
+            (b) => resolve(b ?? new Blob(['PNG'], { type: 'image/png' })),
+            'image/png',
+          );
+        });
+        const objectUrl =
+          typeof URL.createObjectURL === 'function' ? URL.createObjectURL(pngBlob) : 'about:blank';
+        return [
+          {
+            pageNumber: 1,
+            totalPages: 1,
+            width,
+            height,
+            filename: `${sub.blind_code}_page_1.png`,
+            pngBlob,
+            objectUrl,
+          },
+        ];
+      }
+    }
+
+    const fallbackBlob = new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], {
+      type: 'image/png',
+    });
+    const objectUrl =
+      typeof URL.createObjectURL === 'function' ? URL.createObjectURL(fallbackBlob) : 'about:blank';
+    return [
+      {
+        pageNumber: 1,
+        totalPages: 1,
+        width,
+        height,
+        filename: `${sub.blind_code}_page_1.png`,
+        pngBlob: fallbackBlob,
+        objectUrl,
+      },
+    ];
   },
 };
 
