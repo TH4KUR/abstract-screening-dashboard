@@ -195,6 +195,7 @@ Deno.serve(async (req) => {
       if (insErr || !inserted) throw new Error(`submission insert failed: ${insErr?.message ?? 'no row'}`);
       reservedSubmissionId = inserted.id;
     }
+    if (!reservedSubmissionId) throw new Error('no submission row was reserved');
 
     // 4. the files: download link files from the sender's short-lived links, validate the bytes, store them.
     //    Drive videos (drive_file_id) are already in Node A's Drive: they are checked from Drive's metadata and copied
@@ -407,6 +408,6 @@ Deno.serve(async (req) => {
 });
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const digest = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes));
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
