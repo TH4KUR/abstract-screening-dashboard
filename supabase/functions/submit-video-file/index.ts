@@ -1,3 +1,7 @@
+import {
+  archiveSupersededSubmissionFiles,
+  collectSiblingSubmissionNames,
+} from '../_shared/archiveOldVersions.ts';
 import { HttpError, requireAuthorisedProfile } from '../_shared/auth.ts';
 import { generateUniqueEventBlindCode } from '../_shared/blindCode.ts';
 import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
@@ -302,17 +306,17 @@ Deno.serve(async (req) => {
         );
       }
 
-      const { data: siblingTitleRows } = await adminClient
-        .from('submissions')
-        .select('id, title')
-        .eq('event_id', eventId)
-        .eq('submission_round', submissionRound)
-        .neq('id', reservedSubmissionId);
-
-      const existingTitles = (siblingTitleRows ?? []).map((r: { title: string }) => r.title);
+      const existingTitles = await collectSiblingSubmissionNames(
+        adminClient,
+        eventId,
+        submissionRound,
+        reservedSubmissionId,
+      );
       const eventFolderName = sanitizeStorageSegment(event.name, event.slug);
       const blindFilename = buildSubmissionFilename({
         title: abstractTitle,
+        delegateName: profile.full_name,
+        college: profile.college,
         version: nextVersion,
         extension: spec.extension,
         blindCode,
@@ -413,13 +417,12 @@ Deno.serve(async (req) => {
       }
 
       const nextVersion = Number(sub.submission_version || 1);
-      const { data: siblingTitleRows } = await adminClient
-        .from('submissions')
-        .select('id, title')
-        .eq('event_id', sub.event_id)
-        .eq('submission_round', sub.submission_round)
-        .neq('id', sub.id);
-      const existingTitles = (siblingTitleRows ?? []).map((r: { title: string }) => r.title);
+      const existingTitles = await collectSiblingSubmissionNames(
+        adminClient,
+        sub.event_id,
+        sub.submission_round,
+        sub.id,
+      );
       const eventFolderName = sanitizeStorageSegment(event.name, event.slug);
 
       const extraUploadedResults = await uploadValidatedExtraFiles({
@@ -428,6 +431,8 @@ Deno.serve(async (req) => {
         eventFolderName,
         submissionRound: sub.submission_round,
         abstractTitle: sub.title,
+        delegateName: profile.full_name,
+        college: profile.college,
         nextVersion,
         blindCode: sub.blind_code || sub.id.slice(0, 5).toUpperCase(),
         existingTitles,
@@ -528,6 +533,21 @@ Deno.serve(async (req) => {
           stop_threshold_pct: Number(cfgData?.stop_threshold_pct ?? 90),
         },
       );
+
+      if (nextVersion > 1) {
+        await archiveSupersededSubmissionFiles({
+          adminClient,
+          submissionId: sub.id,
+          event: { slug: event.slug, name: event.name },
+          submissionRound: sub.submission_round,
+          keepFileIds: [
+            finalizedVideo.objectPathOrFileId,
+            ...extraUploadedResults.map((r) => r.uploaded.objectPathOrFileId),
+          ],
+        }).catch((archErr) =>
+          console.warn('[submit-video-file] archive move warning:', archErr),
+        );
+      }
 
       if (node.provider_type === 'google_drive') {
         const folderIds = Array.from(

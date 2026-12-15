@@ -1,6 +1,11 @@
 import { GoogleDriveClient } from '../drive/GoogleDriveClient.ts';
 import { formatRoundMasterFolder, sanitizeStorageSegment } from '../filename.ts';
-import { StorageNodeRecord, StorageProvider, UploadedObjectResult } from './StorageProvider.ts';
+import {
+  resolveDriveNodeFolderId,
+  StorageNodeRecord,
+  StorageProvider,
+  UploadedObjectResult,
+} from './StorageProvider.ts';
 
 export class GoogleDriveStorageProvider implements StorageProvider {
   readonly node: StorageNodeRecord;
@@ -18,10 +23,9 @@ export class GoogleDriveStorageProvider implements StorageProvider {
 
     this.node = node;
     this.client = new GoogleDriveClient(refreshToken);
-    this.rootFolderId =
-      envFolderId && envFolderId.trim().length > 0 ? envFolderId.trim() : node.bucket_or_folder_id;
+    this.rootFolderId = resolveDriveNodeFolderId(node.bucket_or_folder_id, envFolderId).folderId;
 
-    if (!this.rootFolderId || this.rootFolderId.startsWith('CONFIGURE_')) {
+    if (!this.rootFolderId) {
       throw new Error(`Storage node ${node.node_key} does not have a valid Drive folder ID configured`);
     }
   }
@@ -171,10 +175,30 @@ export class GoogleDriveStorageProvider implements StorageProvider {
     return { meta, parentParents: folder?.parents ?? [] };
   }
 
+  async inspectDriveSourceDeep(
+    fileId: string,
+    maxDepth = 3,
+  ): Promise<{
+    meta: { id: string; name: string; mimeType: string; size: number; parents: string[]; trashed: boolean };
+    parentParents: string[];
+    ancestorIds: string[];
+  } | null> {
+    const meta = await this.client.findFileMetadata(fileId);
+    if (!meta) return null;
+    const folder = meta.parents[0] ? await this.client.findFileMetadata(meta.parents[0]) : null;
+    const ancestorIds = await this.client.getAncestorFolderIds(meta.parents, maxDepth);
+    return {
+      meta,
+      parentParents: folder?.parents ?? [],
+      ancestorIds,
+    };
+  }
+
   async copyBlindDocumentFromDrive(params: {
     eventSlug: string;
     eventFolderName?: string;
     submissionRound: string;
+    subfolderName?: string;
     blindFilename: string;
     sourceFileId: string;
   }): Promise<UploadedObjectResult & { mimeType: string; sha256: string | null }> {
@@ -182,17 +206,61 @@ export class GoogleDriveStorageProvider implements StorageProvider {
       params.submissionRound,
       params.eventFolderName ?? params.eventSlug,
     );
-    const copied = await this.client.copyFile(params.sourceFileId, eventFolderId, params.blindFilename);
+    const targetFolderId = params.subfolderName?.trim()
+      ? await this.client.ensureSubfolder(
+          eventFolderId,
+          sanitizeStorageSegment(params.subfolderName, 'Additional Files'),
+        )
+      : eventFolderId;
+    const copied = await this.client.copyFile(params.sourceFileId, targetFolderId, params.blindFilename);
     // the copy gets the same view-only preview access every stored submission gets; the KRITI original is untouched
     await this.client.setAnyoneReaderPermission(copied.id);
     return {
       objectPathOrFileId: copied.id,
-      bucketOrFolderId: eventFolderId,
+      bucketOrFolderId: targetFolderId,
       previewUrl: `https://drive.google.com/file/d/${copied.id}/preview`,
       sizeBytes: copied.size,
       mimeType: copied.mimeType,
       sha256: copied.sha256,
     };
+  }
+
+  async archiveFileObject(params: {
+    fileId: string;
+    previousParentId?: string | null;
+    eventSlug: string;
+    eventFolderName?: string;
+    submissionRound: string;
+  }): Promise<{ archiveFolderId: string }> {
+    const eventFolderId = await this.resolveEventRoundFolder(
+      params.submissionRound,
+      params.eventFolderName ?? params.eventSlug,
+    );
+    const archiveFolderId = await this.client.ensureSubfolder(eventFolderId, 'archive');
+    if (params.previousParentId?.trim() === archiveFolderId) {
+      return { archiveFolderId };
+    }
+    await this.client.moveFileToFolder(
+      params.fileId,
+      archiveFolderId,
+      params.previousParentId?.trim() ? [params.previousParentId.trim()] : undefined,
+    );
+    return { archiveFolderId };
+  }
+
+  async ensureEventFolder(params: {
+    eventFolderName: string;
+    submissionRound: string;
+  }): Promise<string> {
+    return await this.resolveEventRoundFolder(params.submissionRound, params.eventFolderName);
+  }
+
+  async scanFolderTree(folderId: string, maxDepth = 3) {
+    return await this.client.listFolderTree(folderId, maxDepth);
+  }
+
+  async downloadObjectBytes(fileId: string): Promise<Uint8Array> {
+    return await this.client.downloadFileBytes(fileId);
   }
 
   async convertLegacyDocToDocx(bytes: Uint8Array, tempName: string): Promise<Uint8Array> {

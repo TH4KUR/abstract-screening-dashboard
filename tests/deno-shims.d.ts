@@ -8,6 +8,9 @@ declare module 'npm:jszip@3.10.1' {
   export default JSZip;
 }
 
+declare module 'npm:@supabase/supabase-js@2.49.1' {
+  export * from '@supabase/supabase-js';
+}
 
 // The Edge Function modules read secrets through Deno.env; tests that import them stub it with vi.stubGlobal('Deno', …).
 declare const Deno: { env: { get(key: string): string | undefined } };

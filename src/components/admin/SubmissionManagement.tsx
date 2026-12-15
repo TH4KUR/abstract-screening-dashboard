@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, FileCheck2, RefreshCw, Search } from 'lucide-react';
+import { Archive, Download, ExternalLink, FileCheck2, RefreshCw, Search, Webhook } from 'lucide-react';
 import { useEventContext } from '../../hooks/useEventContext';
 import { fetchTeamHeadQueue } from '../../services/evaluationService';
+import {
+  archiveOldSubmissionVersions,
+  fetchKritiBridgeReadiness,
+} from '../../services/storageAdminService';
 import { reopenFinalSubmission } from '../../services/submissionService';
+import { KritiBridgeReadinessResponse } from '../../types/api';
 import { SubmissionRound, TeamHeadSubmissionItem } from '../../types/domain';
+import { buildDriveOpenUrl } from '../../utils/driveUrl';
 import { downloadCsv } from '../../utils/exportCsv';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { StatusBadge } from '../common/StatusBadge';
+import { KritiBridgePanel } from './KritiBridgePanel';
 
 type StatusFilter = 'all' | 'locked' | 'reopened' | 'with_extra';
 
@@ -28,9 +35,20 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
 
   const [reopenTarget, setReopenTarget] = useState<TeamHeadSubmissionItem | null>(null);
   const [reopenReason, setReopenReason] = useState('');
+  const [bridgeReadiness, setBridgeReadiness] = useState<KritiBridgeReadinessResponse | null>(null);
+  const [showBridgePanel, setShowBridgePanel] = useState(false);
 
   const effectiveRound: SubmissionRound =
     selectedEvent?.round_mode === 'prelims_and_finals' ? selectedRound : 'prelims';
+
+  const loadBridgeReadiness = useCallback(async () => {
+    try {
+      const readiness = await fetchKritiBridgeReadiness();
+      setBridgeReadiness(readiness);
+    } catch {
+      // Non-fatal in case caller lacks edge permission or bridge secrets are pending
+    }
+  }, []);
 
   const loadSubmissions = useCallback(async () => {
     if (!selectedEvent) {
@@ -52,6 +70,44 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
   useEffect(() => {
     loadSubmissions();
   }, [loadSubmissions]);
+
+  useEffect(() => {
+    loadBridgeReadiness();
+  }, [loadBridgeReadiness]);
+
+  const countByEventId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const ev of bridgeReadiness?.events ?? []) {
+      map.set(ev.id, ev.counts.total + ev.counts.uploading);
+    }
+    return map;
+  }, [bridgeReadiness]);
+
+  const bridgeAlertCount = useMemo(() => {
+    if (!bridgeReadiness) return 0;
+    const errLogs = bridgeReadiness.recent_logs.filter((l) => l.action === 'kriti_ingest_error').length;
+    const stuck = bridgeReadiness.events.reduce((sum, ev) => sum + ev.counts.uploading, 0);
+    return errLogs + stuck;
+  }, [bridgeReadiness]);
+
+  const handleOrganizeArchives = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await archiveOldSubmissionVersions();
+      setNotice(
+        `Moved ${res.archivedCount} older submission file(s) into event archive folders${
+          res.warnings.length > 0 ? ` (${res.warnings.length} warning(s))` : ''
+        }.`,
+      );
+      await loadSubmissions();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed organizing archive folders');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const counts = useMemo(() => {
     const total = submissions.length;
@@ -175,11 +231,15 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
                 value={selectedEvent.id}
                 onChange={(e) => setSelectedEventId(e.target.value)}
               >
-                {events.map((ev) => (
-                  <option key={ev.id} value={ev.id}>
-                    {ev.name}
-                  </option>
-                ))}
+                {events.map((ev) => {
+                  const totalCount = countByEventId.get(ev.id);
+                  return (
+                    <option key={ev.id} value={ev.id}>
+                      {ev.name}
+                      {totalCount !== undefined ? ` (${totalCount})` : ''}
+                    </option>
+                  );
+                })}
               </select>
             )}
             {selectedEvent.round_mode === 'prelims_and_finals' && (
@@ -196,6 +256,24 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
             )}
             <button
               type="button"
+              className={`btn btn-sm ${showBridgePanel ? 'btn-primary' : ''}`}
+              aria-expanded={showBridgePanel}
+              onClick={() => setShowBridgePanel((v) => !v)}
+            >
+              <Webhook size={14} aria-hidden="true" /> KRITI Bridge &amp; Reconcile
+              {bridgeAlertCount > 0 ? ` (${bridgeAlertCount})` : ''}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={loading || busy}
+              onClick={handleOrganizeArchives}
+              title="Move superseded older submission files on Google Drive into each event folder's archive subfolder"
+            >
+              <Archive size={14} aria-hidden="true" /> Organize Archive Folders
+            </button>
+            <button
+              type="button"
               className="btn btn-sm"
               disabled={filteredSubs.length === 0}
               onClick={handleExportCsv}
@@ -206,7 +284,10 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
               type="button"
               className="btn btn-sm"
               disabled={loading || busy}
-              onClick={loadSubmissions}
+              onClick={() => {
+                loadSubmissions();
+                loadBridgeReadiness();
+              }}
             >
               <RefreshCw size={14} aria-hidden="true" /> Refresh
             </button>
@@ -255,6 +336,53 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
         {error && (
           <div className="alert error" role="alert">
             {error}
+          </div>
+        )}
+
+        {bridgeReadiness && bridgeReadiness.events.some((ev) => ev.counts.total > 0 || ev.counts.uploading > 0) && (
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '10px', alignItems: 'center' }}>
+            <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', fontWeight: 600 }}>
+              Active Submissions Across Events:
+            </span>
+            {bridgeReadiness.events
+              .filter((ev) => ev.counts.total > 0 || ev.counts.uploading > 0)
+              .map((ev) => (
+                <button
+                  key={ev.id}
+                  type="button"
+                  className={`btn btn-sm ${ev.id === selectedEvent.id ? 'btn-primary' : ''}`}
+                  onClick={() => {
+                    setSelectedEventId(ev.id);
+                    if (ev.counts.prelims === 0 && ev.counts.finals > 0) {
+                      setSelectedRound('finals');
+                    } else {
+                      setSelectedRound('prelims');
+                    }
+                  }}
+                >
+                  {ev.name}: {ev.counts.total}
+                  {ev.counts.uploading > 0 ? ` (+${ev.counts.uploading} uploading)` : ''}
+                </button>
+              ))}
+          </div>
+        )}
+
+        {showBridgePanel && (
+          <div style={{ marginBottom: '16px' }}>
+            <KritiBridgePanel
+              readiness={bridgeReadiness}
+              loading={loading}
+              onRefreshReadiness={loadBridgeReadiness}
+              onSelectEventAndRound={(evId, round) => {
+                setSelectedEventId(evId);
+                setSelectedRound(round);
+              }}
+              onReconciled={async (msg) => {
+                setNotice(msg);
+                await loadSubmissions();
+              }}
+              onError={(msg) => setError(msg)}
+            />
           </div>
         )}
 
@@ -364,17 +492,46 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
                       </div>
                     </td>
                     <td>
-                      {s.extra_files && s.extra_files.length > 0 ? (
-                        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                          {s.extra_files.map((ef) => (
-                            <span key={ef.slot_key} className="status-badge neutral">
-                              {ef.heading}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Primary only</span>
-                      )}
+                      <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        {(s.drive_preview_url || s.drive_file_id) && (
+                          <a
+                            href={s.drive_preview_url ?? buildDriveOpenUrl(s.drive_file_id!)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="status-badge info"
+                            style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
+                          >
+                            Primary <ExternalLink size={11} aria-hidden="true" />
+                          </a>
+                        )}
+                        {s.extra_files &&
+                          s.extra_files.length > 0 &&
+                          s.extra_files.map((ef) => {
+                            const url =
+                              ef.drive_preview_url ||
+                              (ef.drive_file_id ? buildDriveOpenUrl(ef.drive_file_id) : null);
+                            return url ? (
+                              <a
+                                key={ef.slot_key}
+                                href={url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={ef.original_filename ?? ef.heading}
+                                className="status-badge neutral"
+                                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
+                              >
+                                {ef.heading} <ExternalLink size={11} aria-hidden="true" />
+                              </a>
+                            ) : (
+                              <span key={ef.slot_key} className="status-badge neutral">
+                                {ef.heading}
+                              </span>
+                            );
+                          })}
+                        {!s.drive_preview_url && !s.drive_file_id && (s.extra_files?.length ?? 0) === 0 && (
+                          <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Primary only</span>
+                        )}
+                      </div>
                     </td>
                     <td>v{s.submission_version}</td>
                     <td>

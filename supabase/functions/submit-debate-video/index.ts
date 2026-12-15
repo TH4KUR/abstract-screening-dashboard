@@ -1,3 +1,7 @@
+import {
+  archiveSupersededSubmissionFiles,
+  collectSiblingSubmissionNames,
+} from '../_shared/archiveOldVersions.ts';
 import { HttpError, requireAuthorisedProfile } from '../_shared/auth.ts';
 import { generateUniqueEventBlindCode } from '../_shared/blindCode.ts';
 import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
@@ -169,15 +173,12 @@ Deno.serve(async (req) => {
       usedNode = node;
       routingThresholds = thresholds;
 
-      const { data: siblingTitleRows } = await adminClient
-        .from('submissions')
-        .select('id, title')
-        .eq('event_id', eventId)
-        .eq('submission_round', submissionRound);
-
-      const existingTitles = (siblingTitleRows ?? [])
-        .filter((r: { id: string }) => r.id !== existing?.id)
-        .map((r: { title: string }) => r.title);
+      const existingTitles = await collectSiblingSubmissionNames(
+        adminClient,
+        eventId,
+        submissionRound,
+        existing?.id,
+      );
       const eventFolderName = sanitizeStorageSegment(event.name, event.slug);
 
       extraUploadedResults = await uploadValidatedExtraFiles({
@@ -186,6 +187,8 @@ Deno.serve(async (req) => {
         eventFolderName,
         submissionRound,
         abstractTitle: title,
+        delegateName: profile.full_name,
+        college: profile.college,
         nextVersion,
         blindCode,
         existingTitles,
@@ -279,6 +282,18 @@ Deno.serve(async (req) => {
         totalExtraBytes,
         routingThresholds,
       );
+
+      if (nextVersion > 1) {
+        await archiveSupersededSubmissionFiles({
+          adminClient,
+          submissionId: submissionRow.id,
+          event: { slug: event.slug, name: event.name },
+          submissionRound,
+          keepFileIds: extraUploadedResults.map((r) => r.uploaded.objectPathOrFileId),
+        }).catch((archErr) =>
+          console.warn('[submit-debate-video] archive move warning:', archErr),
+        );
+      }
 
       if (usedNode.provider_type === 'google_drive') {
         const folderIds = Array.from(

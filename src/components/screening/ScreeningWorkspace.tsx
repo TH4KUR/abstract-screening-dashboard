@@ -33,9 +33,10 @@ export function ScreeningWorkspace() {
   const isJudge = selectedEvent ? hasRoleForEvent(selectedEvent.id, 'judge') : false;
   const isTeamHead = selectedEvent ? hasRoleForEvent(selectedEvent.id, 'team_head') : false;
 
-  // When a user holds both Team Head & Judge on the same event, allow explicit mode toggle
-  // while keeping Judge evaluation queue strictly blinded via get_judge_submissions RPC!
-  const [viewMode, setViewMode] = useState<'judge' | 'team_head'>('judge');
+  // Initialize directly from active event roles so Team Heads land in oversight without flashing Judge view first
+  const [viewMode, setViewMode] = useState<'judge' | 'team_head'>(() =>
+    isJudge ? 'judge' : isTeamHead || isAdmin ? 'team_head' : 'judge',
+  );
 
   useEffect(() => {
     if (isJudge) setViewMode('judge');
@@ -310,7 +311,7 @@ export function ScreeningWorkspace() {
         </div>
       )}
 
-      {viewMode === 'team_head' && (isTeamHead || isAdmin) && teamHeadDriveFolders.length > 0 && (
+      {viewMode === 'team_head' && (isTeamHead || isAdmin) && (
         <div
           className="card"
           style={{
@@ -326,19 +327,26 @@ export function ScreeningWorkspace() {
             Google Drive Folders ({selectedEvent.name} •{' '}
             {selectedRound === 'finals' ? 'Finals' : 'Prelims'}):
           </span>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            {teamHeadDriveFolders.map((folder) => (
-              <a
-                key={`${folder.scope}-${folder.folder_id}`}
-                href={buildDriveFolderUrl(folder.folder_id)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-sm"
-              >
-                <FolderOpen size={14} /> {folder.label} <ExternalLink size={12} />
-              </a>
-            ))}
-          </div>
+          {teamHeadDriveFolders.length > 0 ? (
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              {teamHeadDriveFolders.map((folder) => (
+                <a
+                  key={`${folder.scope}-${folder.folder_id}`}
+                  href={buildDriveFolderUrl(folder.folder_id)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-sm"
+                >
+                  <FolderOpen size={14} /> {folder.label} <ExternalLink size={12} />
+                </a>
+              ))}
+            </div>
+          ) : (
+            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+              No files uploaded to Drive for this round yet — once submissions arrive (or Admin runs
+              Sync Folder Access under Storage Nodes), clickable event folder links appear here.
+            </span>
+          )}
         </div>
       )}
 
@@ -686,7 +694,9 @@ export function ScreeningWorkspace() {
                       previewUrl={activeExtra.drive_preview_url ?? null}
                       fileId={activeExtra.drive_file_id ?? null}
                       title={`${currentItem.title} — ${activeExtra.heading}`}
-                      isVideo={false}
+                      isVideo={/\.(mp4|mov|webm|mkv|avi|m4v)(\?|$)/i.test(
+                        activeExtra.original_filename ?? '',
+                      )}
                     />
                   ) : currentItem.preview_mode === 'structured_copy' &&
                     currentItem.submission_type === 'document' ? (

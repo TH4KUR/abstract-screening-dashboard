@@ -86,16 +86,21 @@ export class GoogleDriveClient {
     return accessToken;
   }
 
-  async ensureSubfolder(parentId: string, folderName: string): Promise<string> {
+  async ensureSubfolder(
+    parentId: string,
+    folderName: string,
+    options: { accessToken?: string; fetchFn?: typeof fetch } = {},
+  ): Promise<string> {
     const safeParentId = assertSafeDriveId(parentId, 'parent folder ID');
-    const token = await this.getAccessToken();
+    const token = options.accessToken ?? (await this.getAccessToken());
+    const fetchFn = options.fetchFn ?? fetch;
     const safeName = folderName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
     const q = encodeURIComponent(
       `'${safeParentId}' in parents and name='${safeName}' and mimeType='application/vnd.google-apps.folder' and trashed=false`,
     );
 
-    const searchResp = await fetch(
-      `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=1`,
+    const searchResp = await fetchFn(
+      `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=1&includeItemsFromAllDrives=true&supportsAllDrives=true`,
       { headers: { Authorization: `Bearer ${token}` } },
     );
 
@@ -106,18 +111,21 @@ export class GoogleDriveClient {
       }
     }
 
-    const createResp = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
+    const createResp = await fetchFn(
+      'https://www.googleapis.com/drive/v3/files?fields=id&supportsAllDrives=true',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: folderName,
+          mimeType: 'application/vnd.google-apps.folder',
+          parents: [safeParentId],
+        }),
       },
-      body: JSON.stringify({
-        name: folderName,
-        mimeType: 'application/vnd.google-apps.folder',
-        parents: [safeParentId],
-      }),
-    });
+    );
 
     if (!createResp.ok) {
       console.error('[drive] ensureSubfolder failed:', createResp.status, await createResp.text());
@@ -283,21 +291,31 @@ export class GoogleDriveClient {
       if (existingEmails.has(email)) continue;
 
       try {
-        const resp = await fetchFn(
-          `https://www.googleapis.com/drive/v3/files/${safeId}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              role: 'reader',
-              type: 'user',
-              emailAddress: email,
-            }),
+        const requestInit: RequestInit = {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
           },
+          body: JSON.stringify({
+            role: 'reader',
+            type: 'user',
+            emailAddress: email,
+          }),
+        };
+
+        let resp = await fetchFn(
+          `https://www.googleapis.com/drive/v3/files/${safeId}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
+          requestInit,
         );
+        if (!resp.ok && (resp.status === 400 || resp.status === 403)) {
+          await resp.text();
+          resp = await fetchFn(
+            `https://www.googleapis.com/drive/v3/files/${safeId}/permissions?sendNotificationEmail=true&supportsAllDrives=true`,
+            requestInit,
+          );
+        }
+
         if (!resp.ok) {
           const errText = await resp.text();
           console.warn(`[drive] grant reader failed for ${email} on ${safeId}:`, resp.status, errText);
@@ -593,5 +611,185 @@ export class GoogleDriveClient {
       size: Number(json.size ?? 0),
       sha256: json.sha256Checksum ? String(json.sha256Checksum).toLowerCase() : null,
     };
+  }
+
+  async moveFileToFolder(
+    fileId: string,
+    targetFolderId: string,
+    removeParentIds?: string[],
+    options: { accessToken?: string; fetchFn?: typeof fetch } = {},
+  ): Promise<{ id: string; parents: string[] }> {
+    const safeFile = assertSafeDriveId(fileId, 'file ID');
+    const safeTarget = assertSafeDriveId(targetFolderId, 'target folder ID');
+    const token = options.accessToken ?? (await this.getAccessToken());
+    const fetchFn = options.fetchFn ?? fetch;
+
+    let parentsToRemove = (removeParentIds ?? []).map((p) => p.trim()).filter(Boolean);
+    if (parentsToRemove.length === 0) {
+      const meta = await this.findFileMetadata(safeFile, { accessToken: token, fetchFn });
+      parentsToRemove = meta?.parents ?? [];
+    }
+
+    const sanitizedRemove = parentsToRemove
+      .filter((p) => p !== safeTarget)
+      .map((p) => assertSafeDriveId(p, 'parent folder ID'));
+
+    if (sanitizedRemove.length === 0 && parentsToRemove.includes(safeTarget)) {
+      return { id: safeFile, parents: [safeTarget] };
+    }
+
+    const query = new URLSearchParams({
+      addParents: safeTarget,
+      supportsAllDrives: 'true',
+      fields: 'id,parents',
+    });
+    if (sanitizedRemove.length > 0) {
+      query.set('removeParents', sanitizedRemove.join(','));
+    }
+
+    const resp = await fetchFn(
+      `https://www.googleapis.com/drive/v3/files/${safeFile}?${query.toString()}`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({}),
+      },
+    );
+
+    if (!resp.ok) {
+      console.error('[drive] moveFileToFolder failed:', resp.status, await resp.text());
+      throw new Error(`Failed to move Drive file to archive (${resp.status})`);
+    }
+
+    const json = await resp.json();
+    return {
+      id: String(json.id ?? safeFile),
+      parents: Array.isArray(json.parents) ? json.parents.map(String) : [safeTarget],
+    };
+  }
+
+  async getAncestorFolderIds(
+    initialParents: string[],
+    maxDepth = 4,
+    options: { accessToken?: string; fetchFn?: typeof fetch } = {},
+  ): Promise<string[]> {
+    const visited = new Set<string>();
+    const ordered: string[] = [];
+    let frontier = initialParents.filter(Boolean);
+
+    for (let depth = 0; depth < maxDepth && frontier.length > 0; depth++) {
+      const nextFrontier: string[] = [];
+      for (const folderId of frontier) {
+        if (visited.has(folderId)) continue;
+        visited.add(folderId);
+        ordered.push(folderId);
+        const meta = await this.findFileMetadata(folderId, options);
+        for (const p of meta?.parents ?? []) {
+          if (!visited.has(p)) nextFrontier.push(p);
+        }
+      }
+      frontier = nextFrontier;
+    }
+    return ordered;
+  }
+
+  async listFolderTree(
+    rootFolderId: string,
+    maxDepth = 3,
+    options: { accessToken?: string; fetchFn?: typeof fetch } = {},
+  ): Promise<
+    Array<{
+      id: string;
+      name: string;
+      mimeType: string;
+      size: number;
+      folderPath: string;
+      parents: string[];
+      createdTime: string | null;
+      previewUrl: string;
+    }>
+  > {
+    const safeRoot = assertSafeDriveId(rootFolderId, 'root folder ID');
+    const token = options.accessToken ?? (await this.getAccessToken());
+    const fetchFn = options.fetchFn ?? fetch;
+
+    const files: Array<{
+      id: string;
+      name: string;
+      mimeType: string;
+      size: number;
+      folderPath: string;
+      parents: string[];
+      createdTime: string | null;
+      previewUrl: string;
+    }> = [];
+
+    const visitedFolders = new Set<string>();
+    let queue: Array<{ id: string; path: string; depth: number }> = [
+      { id: safeRoot, path: '', depth: 0 },
+    ];
+
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      if (visitedFolders.has(current.id)) continue;
+      visitedFolders.add(current.id);
+
+      let pageToken = '';
+      do {
+        const q = `'${current.id}' in parents and trashed = false`;
+        const params = new URLSearchParams({
+          q,
+          fields: 'nextPageToken,files(id,name,mimeType,size,parents,createdTime)',
+          pageSize: '200',
+          includeItemsFromAllDrives: 'true',
+          supportsAllDrives: 'true',
+        });
+        if (pageToken) params.set('pageToken', pageToken);
+
+        const resp = await fetchFn(
+          `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        if (!resp.ok) {
+          throw new Error(`Failed to scan Drive folder (${resp.status})`);
+        }
+        const json = await resp.json();
+        const entries = Array.isArray(json.files) ? json.files : [];
+        for (const raw of entries) {
+          const item = raw as Record<string, unknown>;
+          const id = String(item.id ?? '');
+          const name = String(item.name ?? '');
+          const mimeType = String(item.mimeType ?? '');
+          if (!id) continue;
+
+          if (mimeType === 'application/vnd.google-apps.folder') {
+            if (current.depth < maxDepth) {
+              queue.push({
+                id,
+                path: current.path ? `${current.path}/${name}` : name,
+                depth: current.depth + 1,
+              });
+            }
+          } else {
+            files.push({
+              id,
+              name,
+              mimeType,
+              size: Number(item.size ?? 0),
+              folderPath: current.path || '/',
+              parents: Array.isArray(item.parents) ? item.parents.map(String) : [current.id],
+              createdTime: item.createdTime ? String(item.createdTime) : null,
+              previewUrl: `https://drive.google.com/file/d/${id}/preview`,
+            });
+          }
+        }
+        pageToken = typeof json.nextPageToken === 'string' ? json.nextPageToken : '';
+      } while (pageToken);
+    }
+
+    return files;
   }
 }

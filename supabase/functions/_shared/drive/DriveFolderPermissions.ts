@@ -1,3 +1,5 @@
+import { formatRoundMasterFolder, sanitizeStorageSegment } from '../filename.ts';
+import { resolveDriveNodeFolderId } from '../storage/StorageProvider.ts';
 import { GoogleDriveClient } from './GoogleDriveClient.ts';
 
 export interface DrivePermissionSyncSummary {
@@ -52,12 +54,13 @@ export async function syncDriveFolderPermissions(
   const envGet = options.envGet ?? defaultEnvGet;
   const fetchFn = options.fetchFn ?? fetch;
 
-  const [profilesRes, rolesRes, nodesRes, filesRes, submissionsRes] = await Promise.all([
+  const [profilesRes, rolesRes, nodesRes, filesRes, submissionsRes, eventsRes] = await Promise.all([
     db.from('profiles').select('id, email, is_platform_admin, is_active'),
     db.from('event_roles').select('event_id, profile_id, role, is_active'),
     db.from('storage_nodes').select('id, node_key, node_name, provider_type, bucket_or_folder_id, is_active'),
     db.from('submission_files').select('storage_node_id, submission_id, bucket_or_folder_id, is_current'),
     db.from('submissions').select('id, event_id, status'),
+    db.from('events').select('id, name, slug, round_mode, is_active'),
   ]);
 
   if (profilesRes.error) throw new Error(profilesRes.error.message);
@@ -65,6 +68,7 @@ export async function syncDriveFolderPermissions(
   if (nodesRes.error) throw new Error(nodesRes.error.message);
   if (filesRes.error) throw new Error(filesRes.error.message);
   if (submissionsRes.error) throw new Error(submissionsRes.error.message);
+  const eventRows = eventsRes.error ? [] : (eventsRes.data ?? []);
 
   const managedEmails = new Set<string>();
   const adminEmails = new Set<string>();
@@ -138,9 +142,9 @@ export async function syncDriveFolderPermissions(
     const keyUpper = String(node.node_key ?? '').toUpperCase();
     const refreshToken = envGet(`STORAGE_${keyUpper}_DRIVE_REFRESH_TOKEN`)?.trim() ?? '';
     const envFolderId = envGet(`STORAGE_${keyUpper}_DRIVE_FOLDER_ID`)?.trim() ?? '';
-    const rootFolderId = envFolderId || String(node.bucket_or_folder_id ?? '').trim();
+    const rootFolderId = resolveDriveNodeFolderId(node.bucket_or_folder_id, envFolderId).folderId;
 
-    if (!rootFolderId || rootFolderId.startsWith('CONFIGURE_')) continue;
+    if (!rootFolderId) continue;
     if (!options.accessTokenOverride && !refreshToken) {
       if (node.is_active) {
         warnings.push(`Skipped ${String(node.node_name ?? keyUpper)}: missing Drive refresh token.`);
@@ -171,7 +175,50 @@ export async function syncDriveFolderPermissions(
       }
     }
 
-    // 2. Event Team Heads -> view-only access strictly on their assigned event's subfolder(s)
+    // 2. Proactively provision event round folders for active Drive nodes when active Team Heads are assigned
+    if (node.is_active && !options.folderId && eventRows.length > 0) {
+      for (const ev of eventRows) {
+        const evId = String(ev.id ?? '');
+        if (!evId || !ev.is_active) continue;
+        if (options.eventId && options.eventId !== evId) continue;
+        if ((teamHeadEmailsByEvent.get(evId)?.size ?? 0) === 0) continue;
+
+        const rounds =
+          ev.round_mode === 'prelims_and_finals' ? (['prelims', 'finals'] as const) : (['prelims'] as const);
+        const eventFolderName = sanitizeStorageSegment(
+          String(ev.name ?? ev.slug ?? 'Event'),
+          String(ev.slug ?? 'Event'),
+        );
+        for (const r of rounds) {
+          try {
+            const masterId = await client.ensureSubfolder(rootFolderId, formatRoundMasterFolder(r), {
+              accessToken,
+              fetchFn,
+            });
+            const evFolderId = await client.ensureSubfolder(masterId, eventFolderName, {
+              accessToken,
+              fetchFn,
+            });
+            let nodeFolders = foldersByNode.get(nodeId);
+            if (!nodeFolders) {
+              nodeFolders = new Map<string, Set<string>>();
+              foldersByNode.set(nodeId, nodeFolders);
+            }
+            const evSet = nodeFolders.get(evFolderId) ?? new Set<string>();
+            evSet.add(evId);
+            nodeFolders.set(evFolderId, evSet);
+          } catch (err) {
+            warnings.push(
+              `Event folder provision failed for ${eventFolderName} (${r}): ${
+                err instanceof Error ? err.message : 'Unknown error'
+              }`,
+            );
+          }
+        }
+      }
+    }
+
+    // 3. Event Team Heads -> view-only access strictly on their assigned event's subfolder(s)
     const nodeEventFolders = foldersByNode.get(nodeId);
     if (nodeEventFolders) {
       for (const [folderId, eventIds] of nodeEventFolders.entries()) {

@@ -1,87 +1,26 @@
 import { HttpError } from './auth.ts';
+import {
+  resolveServerExtraUploadSlots,
+  ServerExtraUploadSlotConfig,
+} from './extraSlotConfig.ts';
 import { ValidatedDocumentInfo, validateDocumentBytes } from './fileMagic.ts';
 import { buildSubmissionFilename } from './filename.ts';
 import { StorageProvider, UploadedObjectResult } from './storage/StorageProvider.ts';
 
-export interface ServerExtraUploadSlotConfig {
-  id: string;
-  heading: string;
-  required: boolean;
-  judges_can_view: boolean;
-  include_in_prelims: boolean;
-  include_in_finals: boolean;
-  accepted_extensions: string[];
-  max_file_size_bytes: number;
-}
+export {
+  humanizeExtraSlotHeading,
+  isSensitiveComplianceSlot,
+  mergeKritiExtraSlotsIntoEventConfig,
+  normalizeExtraSlotId,
+  resolveServerExtraUploadSlots,
+  type ServerExtraUploadSlotConfig,
+} from './extraSlotConfig.ts';
 
 export interface ValidatedExtraUploadItem {
   slot: ServerExtraUploadSlotConfig;
   file: File;
   bytes: Uint8Array;
   validated: ValidatedDocumentInfo;
-}
-
-const DEFAULT_EXTRA_EXTENSIONS = [
-  '.doc',
-  '.docx',
-  '.ppt',
-  '.pptx',
-  '.pdf',
-  '.jpg',
-  '.jpeg',
-  '.png',
-  '.webp',
-];
-
-export function resolveServerExtraUploadSlots(
-  event: Record<string, unknown>,
-  round?: 'prelims' | 'finals',
-): ServerExtraUploadSlotConfig[] {
-  const rawSlots = event.extra_upload_slots;
-  const normalizedSlots: ServerExtraUploadSlotConfig[] =
-    Array.isArray(rawSlots) && rawSlots.length > 0
-      ? rawSlots.map((raw, idx) => {
-          const slot = raw as Record<string, unknown>;
-          const exts =
-            Array.isArray(slot.accepted_extensions) && slot.accepted_extensions.length > 0
-              ? slot.accepted_extensions.map((e) => String(e))
-              : DEFAULT_EXTRA_EXTENSIONS;
-          return {
-            id: String(slot.id ?? `slot-${idx + 1}`).trim() || `slot-${idx + 1}`,
-            heading: String(slot.heading ?? '').trim() || `Additional File ${idx + 1}`,
-            required: Boolean(slot.required),
-            judges_can_view: slot.judges_can_view !== false,
-            include_in_prelims: slot.include_in_prelims !== false,
-            include_in_finals: slot.include_in_finals !== false,
-            accepted_extensions: exts,
-            max_file_size_bytes: Number(slot.max_file_size_bytes || 10 * 1024 * 1024),
-          };
-        })
-      : event.extra_upload_enabled
-        ? [
-            {
-              id: 'slot-1',
-              heading: String(event.extra_upload_heading ?? '').trim() || 'Additional Files',
-              required: Boolean(event.extra_upload_required),
-              judges_can_view: true,
-              include_in_prelims: true,
-              include_in_finals: true,
-              accepted_extensions:
-                Array.isArray(event.extra_upload_accepted_extensions) &&
-                event.extra_upload_accepted_extensions.length > 0
-                  ? event.extra_upload_accepted_extensions.map((e) => String(e))
-                  : DEFAULT_EXTRA_EXTENSIONS,
-              max_file_size_bytes: Number(
-                event.extra_upload_max_file_size_bytes || 10 * 1024 * 1024,
-              ),
-            },
-          ]
-        : [];
-
-  if (!round) return normalizedSlots;
-  return normalizedSlots.filter((slot) =>
-    round === 'finals' ? slot.include_in_finals : slot.include_in_prelims,
-  );
 }
 
 export async function extractAndValidateExtraUploads(
@@ -179,6 +118,8 @@ export async function uploadValidatedExtraFiles(params: {
   eventFolderName: string;
   submissionRound: string;
   abstractTitle: string;
+  delegateName?: string | null;
+  college?: string | null;
   nextVersion: number;
   blindCode: string;
   existingTitles: string[];
@@ -198,6 +139,8 @@ export async function uploadValidatedExtraFiles(params: {
   for (const item of params.items) {
     const filename = buildSubmissionFilename({
       title: params.abstractTitle,
+      delegateName: params.delegateName,
+      college: params.college,
       version: params.nextVersion,
       extension: item.validated.extension,
       blindCode: params.blindCode,

@@ -1,53 +1,134 @@
-// KRITI ingest (4 Dec 2026): accept one submission from the KRITI registration site.
-//
-// This is the only function that runs without a Supabase JWT (verify_jwt = false in supabase/config.toml). It checks
-// an HMAC shared secret on the raw body before parsing anything, then writes through the service role. It never trusts
-// the caller's claims about a file: the bytes are downloaded, validated by magic bytes and size, and stored on a node
-// the router picks. A Drive video (drive_file_id) is the exception: KRITI uploads it into Node A's own Drive, so it is
-// checked from Drive's metadata (KRITI upload folder, size, format) and copied inside Drive, never downloaded. A resend for the same (external_source, external_ref) replaces the files and bumps the version; it
-// never creates a second submission.
+// KRITI ingest: accept one submission (or withdrawal) from the KRITI registration site.
+// Runs without Supabase JWT (verify_jwt = false) and authenticates via HMAC-SHA256 using KRITI_INGEST_SECRET.
+// Hardened to handle both Prelims & Finals limits, non-video Drive items, smart primary/extra selection,
+// auto-registration of unconfigured additional files, safe rollback, Archive subfolder moves,
+// Team Head Drive permission syncing, and audit diagnostic logging without requiring changes on kritikmc.com.
+import {
+  archiveSupersededSubmissionFiles,
+  collectSiblingSubmissionNames,
+} from '../_shared/archiveOldVersions.ts';
 import { getAdminClient } from '../_shared/auth.ts';
 import { generateUniqueEventBlindCode } from '../_shared/blindCode.ts';
 import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
+import { syncDriveFolderPermissions } from '../_shared/drive/DriveFolderPermissions.ts';
+import { mergeKritiExtraSlotsIntoEventConfig } from '../_shared/extraUploadSlots.ts';
 import { validateDocumentBytes } from '../_shared/fileMagic.ts';
+import {
+  buildSubmissionFilename,
+  sanitizeStorageSegment,
+} from '../_shared/filename.ts';
 import { verifyHmac } from '../_shared/hmac.ts';
 import {
+  assertSafeExternalFileUrl,
   canReplaceSubmission,
   checkKritiDriveSource,
   KritiHttpError,
   parseIngestPayload,
+  resolveKritiRoundLimits,
+  splitKritiFiles,
   structuredContentFor,
   titleFor,
+  type IngestFile,
   type IngestPayload,
 } from '../_shared/kritiIngest.ts';
+import type { StorageNodeRecord, StorageProvider } from '../_shared/storage/StorageProvider.ts';
 import {
   createProviderForNode,
   getStorageThresholds,
   recordUploadUsageAndThresholds,
   selectRoutableStorageNode,
 } from '../_shared/storage/StorageService.ts';
-import type { StorageNodeRecord, StorageProvider } from '../_shared/storage/StorageProvider.ts';
 
 const TEXT_MIME = 'text/plain';
-// the same video defaults submit-video-file uses
-const DEFAULT_VIDEO_EXTENSIONS = ['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v'];
-const DEFAULT_VIDEO_MAX_BYTES = 100 * 1024 * 1024;
+const STALE_UPLOADING_AGE_MS = 5 * 60 * 1000;
+const CROSS_NODE_DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024;
+const EXTRA_FALLBACK_EXTENSIONS = [
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.ppt',
+  '.pptx',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.mp4',
+  '.mov',
+  '.webm',
+  '.mkv',
+  '.avi',
+  '.m4v',
+];
 
-/** The node whose Drive account holds KRITI's videos (KRITI_DRIVE_NODE_KEY, default node_a). */
-async function kritiDriveNode(adminClient: ReturnType<typeof getAdminClient>) {
-  const key = (Deno.env.get('KRITI_DRIVE_NODE_KEY') ?? 'node_a').trim() || 'node_a';
-  const { data, error } = await adminClient
+function normalizeSlugKey(raw: string): string {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+async function resolveEventByKey(
+  adminClient: ReturnType<typeof getAdminClient>,
+  eventKey: string,
+): Promise<Record<string, unknown> | null> {
+  const { data: exact, error: exactErr } = await adminClient
+    .from('events')
+    .select('*')
+    .eq('slug', eventKey)
+    .maybeSingle();
+  if (exactErr) throw new Error(`event lookup failed: ${exactErr.message}`);
+  if (exact) return exact as Record<string, unknown>;
+
+  const targetNorm = normalizeSlugKey(eventKey);
+  const { data: allEvents, error: allErr } = await adminClient.from('events').select('*');
+  if (allErr) throw new Error(`event lookup failed: ${allErr.message}`);
+
+  return (
+    ((allEvents ?? []) as Array<Record<string, unknown>>).find((ev) => {
+      const slug = String(ev.slug ?? '');
+      const name = String(ev.name ?? '');
+      return (
+        slug.trim().toLowerCase() === eventKey.trim().toLowerCase() ||
+        normalizeSlugKey(slug) === targetNorm ||
+        normalizeSlugKey(name) === targetNorm
+      );
+    }) ?? null
+  );
+}
+
+/**
+ * Collect candidate Google Drive nodes that might hold KRITI Drive inbox files (KRITI_DRIVE_NODE_KEY first,
+ * even if currently standby after rotating storage to Node C, followed by active Drive nodes).
+ */
+async function resolveKritiSourceDriveNodes(
+  adminClient: ReturnType<typeof getAdminClient>,
+): Promise<Array<{ node: StorageNodeRecord; provider: StorageProvider }>> {
+  const preferredKey = (Deno.env.get('KRITI_DRIVE_NODE_KEY') ?? 'node_a').trim() || 'node_a';
+  const { data: rows, error } = await adminClient
     .from('storage_nodes')
     .select('*')
-    .eq('node_key', key)
-    .eq('is_active', true)
-    .maybeSingle();
+    .eq('provider_type', 'google_drive')
+    .neq('status', 'retired')
+    .order('is_active', { ascending: false })
+    .order('priority', { ascending: true });
   if (error) throw new Error(`storage node lookup failed: ${error.message}`);
-  if (!data || (data as StorageNodeRecord).provider_type !== 'google_drive') {
-    throw new KritiHttpError('The KRITI Drive node is not active', 503, 'DRIVE_NOT_CONFIGURED');
+
+  const ordered = ((rows ?? []) as StorageNodeRecord[]).sort((a, b) => {
+    if (a.node_key === preferredKey && b.node_key !== preferredKey) return -1;
+    if (b.node_key === preferredKey && a.node_key !== preferredKey) return 1;
+    return Number(b.is_active) - Number(a.is_active) || a.priority - b.priority;
+  });
+
+  const configured: Array<{ node: StorageNodeRecord; provider: StorageProvider }> = [];
+  for (const node of ordered) {
+    try {
+      configured.push({ node, provider: createProviderForNode(node) });
+    } catch {
+      // Node may lack env tokens on this deployment; skip cleanly
+    }
   }
-  const node = data as StorageNodeRecord;
-  return { node, provider: createProviderForNode(node), thresholds: await getStorageThresholds(adminClient) };
+  return configured;
 }
 
 function requireSecret(): string {
@@ -58,12 +139,58 @@ function requireSecret(): string {
   return secret;
 }
 
+function extractExtensionWithLeadingDot(filename: string, fallback = '.bin'): string {
+  const match = String(filename ?? '')
+    .trim()
+    .toLowerCase()
+    .match(/(\.[a-z0-9]{1,8})$/);
+  return match ? match[1] : fallback;
+}
+
+async function logKritiIngestError(params: {
+  adminClient?: ReturnType<typeof getAdminClient>;
+  eventId?: string | null;
+  code: string;
+  message: string;
+  payload?: Partial<IngestPayload> | null;
+  rawSummary?: Record<string, unknown>;
+}): Promise<void> {
+  try {
+    const client = params.adminClient ?? getAdminClient();
+    await client.from('audit_logs').insert({
+      actor_profile_id: null,
+      action: 'kriti_ingest_error',
+      entity_type: 'submission',
+      entity_id: null,
+      event_id: params.eventId ?? null,
+      metadata: {
+        code: params.code,
+        message: params.message,
+        external_ref: params.payload?.external_ref ?? params.rawSummary?.external_ref ?? null,
+        external_source: params.payload?.external_source ?? params.rawSummary?.external_source ?? 'kriti',
+        event_key: params.payload?.event_key ?? params.rawSummary?.event_key ?? null,
+        round: params.payload?.round ?? params.rawSummary?.round ?? null,
+        participant_email: params.payload?.participant?.email ?? null,
+        participant_name: params.payload?.participant?.name ?? null,
+      },
+    });
+  } catch (logErr) {
+    console.warn('[ingest-submission] failed writing audit diagnostic:', logErr);
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: getCorsHeaders(req) });
   }
+
   let reservedSubmissionId: string | null = null;
+  let existingSnapshot: Record<string, unknown> | null = null;
+  let parsedPayload: IngestPayload | null = null;
+  let resolvedEventId: string | null = null;
+  let rawSummary: Record<string, unknown> | undefined;
   const copiedDriveFiles: { provider: StorageProvider; id: string }[] = [];
+
   try {
     const rawBody = await req.text();
     const check = await verifyHmac(
@@ -74,58 +201,79 @@ Deno.serve(async (req) => {
     );
     if (!check.ok) {
       const status = check.code === 'INGEST_NOT_CONFIGURED' ? 503 : 401;
+      await logKritiIngestError({
+        code: check.code,
+        message: `Signature verification failed (${check.code})`,
+      });
       return errorResponse('Signature check failed', status, check.code, req);
     }
 
     let body: unknown;
     try {
       body = JSON.parse(rawBody);
+      if (body && typeof body === 'object' && !Array.isArray(body)) {
+        const b = body as Record<string, unknown>;
+        rawSummary = {
+          external_ref: typeof b.external_ref === 'string' ? b.external_ref : null,
+          external_source: typeof b.external_source === 'string' ? b.external_source : 'kriti',
+          event_key: typeof b.event_key === 'string' ? b.event_key : null,
+          round: typeof b.round === 'string' ? b.round : 'prelims',
+        };
+      }
     } catch {
       throw new KritiHttpError('The body is not JSON', 400, 'BAD_PAYLOAD');
     }
+
     const payload = parseIngestPayload(body);
+    parsedPayload = payload;
     const adminClient = getAdminClient();
 
-    // 1. the event, by our event key (their events.slug)
-    const { data: event, error: evErr } = await adminClient
-      .from('events')
-      .select('*')
-      .eq('slug', payload.event_key)
-      .maybeSingle();
-    if (evErr) throw new Error(`event lookup failed: ${evErr.message}`);
-    if (!event) throw new KritiHttpError('Event not found', 404, 'EVENT_NOT_FOUND');
-    if (event.status !== 'active') throw new KritiHttpError('This event is not accepting submissions', 409, 'EVENT_NOT_ACCEPTING');
+    // 1. Resolve event (exact slug first, then case-insensitive / normalized fallback)
+    const event = await resolveEventByKey(adminClient, payload.event_key);
+    if (!event) throw new KritiHttpError(`Event not found for key "${payload.event_key}"`, 404, 'EVENT_NOT_FOUND');
+    resolvedEventId = String(event.id);
+    const eventSlug = String(event.slug);
+    const eventName = String(event.name ?? event.slug);
 
-    // 2. the participant: a profile by email, registered for this event
+    if (event.status !== 'active') {
+      throw new KritiHttpError('This event is not accepting submissions', 409, 'EVENT_NOT_ACCEPTING');
+    }
+
+    // 2. Upsert participant profile & event_registrations (preserving college, active flag & team info)
     const { data: profileRow, error: profErr } = await adminClient
       .from('profiles')
       .upsert(
         {
           email: payload.participant.email,
           full_name: payload.participant.name,
+          is_active: true,
           ...(payload.participant.college ? { college: payload.participant.college } : {}),
         },
         { onConflict: 'email' },
       )
-      .select('id, email')
+      .select('id, email, full_name, college')
       .single();
     if (profErr || !profileRow) throw new Error(`profile upsert failed: ${profErr?.message ?? 'no row'}`);
 
+    const registrationPatch: Record<string, unknown> = {
+      event_id: resolvedEventId,
+      profile_id: profileRow.id,
+      registration_source: 'import',
+      status: 'active',
+    };
+    if (payload.team) {
+      if (payload.team.ref) registrationPatch.team_id = payload.team.ref;
+      if (payload.team.name) registrationPatch.team_name = payload.team.name;
+      if (payload.team.role) registrationPatch.team_role = payload.team.role;
+      if (payload.team.members) registrationPatch.team_members = payload.team.members;
+    }
     const { error: regErr } = await adminClient
       .from('event_registrations')
-      .upsert(
-        {
-          event_id: event.id,
-          profile_id: profileRow.id,
-          registration_source: 'import',
-          status: 'active',
-        },
-        { onConflict: 'event_id,profile_id' },
-      );
+      .upsert(registrationPatch, { onConflict: 'event_id,profile_id' });
     if (regErr) throw new Error(`registration upsert failed: ${regErr.message}`);
 
-    // 3. an existing submission for this reference (idempotency + resends)
-    const { data: existing, error: exErr } = await adminClient
+    // 3. Look up existing submission by (external_source, external_ref) OR (event_id, participant_id, submission_round)
+    const { data: existingByRef, error: exErr } = await adminClient
       .from('submissions')
       .select('*')
       .eq('external_source', payload.external_source)
@@ -133,8 +281,46 @@ Deno.serve(async (req) => {
       .maybeSingle();
     if (exErr) throw new Error(`submission lookup failed: ${exErr.message}`);
 
+    if (existingByRef && existingByRef.event_id !== resolvedEventId) {
+      throw new KritiHttpError(
+        'external_ref is already bound to a different event.',
+        409,
+        'EVENT_MISMATCH',
+      );
+    }
+
+    let existing = existingByRef;
+    if (!existing && payload.action !== 'withdrawn') {
+      const { data: roundRows, error: roundErr } = await adminClient
+        .from('submissions')
+        .select('*')
+        .eq('event_id', resolvedEventId)
+        .eq('participant_id', profileRow.id)
+        .eq('submission_round', payload.round)
+        .order('created_at', { ascending: false });
+      if (roundErr) throw new Error(`round submission lookup failed: ${roundErr.message}`);
+
+      for (const candidate of roundRows ?? []) {
+        if (candidate.status === 'uploading') {
+          const startedAt = candidate.upload_started_at
+            ? new Date(String(candidate.upload_started_at)).getTime()
+            : 0;
+          if (!startedAt || Date.now() - startedAt > STALE_UPLOADING_AGE_MS) {
+            await adminClient.from('submissions').delete().eq('id', candidate.id).eq('status', 'uploading');
+            continue;
+          }
+          throw new KritiHttpError('A submission upload is currently in progress', 409, 'IN_PROGRESS');
+        }
+        if (candidate.status !== 'archived' || !existing) {
+          existing = candidate;
+        }
+      }
+    }
+
     if (payload.action === 'withdrawn') {
-      if (!existing) return jsonResponse({ ok: true, external_ref: payload.external_ref, status: 'not_found' }, 200, req);
+      if (!existing) {
+        return jsonResponse({ ok: true, external_ref: payload.external_ref, status: 'not_found' }, 200, req);
+      }
       const { error: wErr } = await adminClient
         .from('submissions')
         .update({ status: 'archived', is_locked: true })
@@ -145,21 +331,242 @@ Deno.serve(async (req) => {
         action: 'kriti_ingest_withdraw',
         entity_type: 'submission',
         entity_id: existing.id,
-        event_id: event.id,
+        event_id: resolvedEventId,
         metadata: { external_ref: payload.external_ref, external_source: payload.external_source },
       });
       return jsonResponse({ ok: true, external_ref: payload.external_ref, status: 'archived' }, 200, req);
     }
 
-    let blindCode: string;
-    let version = 1;
-    if (existing) {
-      // a resend replaces files only before judging starts or after an explicit archive; a scored submission is not overwritten
-      if (!canReplaceSubmission(existing.status)) {
-        throw new KritiHttpError('A submission for this reference is already being processed', 409, 'IN_PROGRESS');
+    if (existing && !canReplaceSubmission(existing.status)) {
+      throw new KritiHttpError(
+        `Submission is currently "${existing.status}" and cannot be overwritten`,
+        409,
+        'IN_PROGRESS',
+      );
+    }
+
+    const blindCode = existing?.blind_code ?? (await generateUniqueEventBlindCode(adminClient, resolvedEventId));
+    const version = existing ? Number(existing.submission_version ?? 1) + 1 : 1;
+
+    // 4. Smartly split deliverable vs compliance/extra files and validate BEFORE reserving/mutating DB rows
+    const limits = resolveKritiRoundLimits(event, payload.round);
+    const { primary: primarySpec, extras: extraSpecs } = splitKritiFiles(payload.files);
+
+    const preparedItems: Array<{
+      role: 'primary' | 'extra';
+      slotId: string;
+      slotHeading: string | null;
+      itemKey: string;
+      filename: string;
+      extension: string;
+      mime: string;
+      bytesCount: number;
+      sha256: string;
+      bytes?: Uint8Array;
+      driveSourceFileId?: string;
+      driveSource?: { node: StorageNodeRecord; provider: StorageProvider };
+    }> = [];
+
+    const orderedCandidates: Array<{
+      role: 'primary' | 'extra';
+      slotId: string;
+      slotHeading: string | null;
+      file: IngestFile;
+    }> = [
+      ...(primarySpec
+        ? [{ role: 'primary' as const, slotId: 'primary', slotHeading: null, file: primarySpec }]
+        : []),
+      ...extraSpecs.map((ex) => ({
+        role: 'extra' as const,
+        slotId: ex.slotId,
+        slotHeading: ex.heading,
+        file: ex.file,
+      })),
+    ];
+
+    const allowedHosts = (Deno.env.get('KRITI_ALLOWED_FILE_HOSTS') ?? '').trim();
+    const linkCandidates = orderedCandidates.filter((c) => !c.file.drive_file_id);
+    const driveCandidates = orderedCandidates.filter((c) => Boolean(c.file.drive_file_id));
+
+    let totalIncoming = 0;
+
+    for (const candidate of linkCandidates) {
+      const f = candidate.file;
+      const safeUrl = assertSafeExternalFileUrl(f.url as string, allowedHosts);
+      const resp = await fetch(safeUrl.toString());
+      if (!resp.ok) {
+        throw new KritiHttpError(`Could not download ${f.filename} (${resp.status})`, 400, 'FILE_UNAVAILABLE');
       }
-      blindCode = existing.blind_code ?? (await generateUniqueEventBlindCode(adminClient, event.id));
-      version = Number(existing.submission_version ?? 1) + 1;
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      const contentType = resp.headers.get('content-type') ?? f.mime;
+
+      const acceptedList =
+        candidate.role === 'primary'
+          ? Array.from(new Set([...limits.acceptedExtensions, ...(limits.submissionType === 'video_file' ? limits.videoAcceptedExtensions : [])]))
+          : Array.from(new Set([...limits.acceptedExtensions, ...EXTRA_FALLBACK_EXTENSIONS]));
+      const maxAllowed =
+        candidate.role === 'primary'
+          ? Math.max(limits.maxFileBytes, limits.submissionType === 'video_file' ? limits.maxVideoBytes : 0)
+          : Math.max(limits.maxFileBytes, limits.maxVideoBytes, 25 * 1024 * 1024);
+
+      const validated = await validateDocumentBytes(bytes, f.filename, contentType, acceptedList, maxAllowed);
+      if (f.sha256 && f.sha256 !== validated.sha256) {
+        throw new KritiHttpError(`${f.filename} checksum mismatch`, 400, 'CHECKSUM_MISMATCH');
+      }
+
+      preparedItems.push({
+        role: candidate.role,
+        slotId: candidate.slotId,
+        slotHeading: candidate.slotHeading,
+        itemKey: f.item_key,
+        filename: f.filename,
+        extension: validated.extension,
+        mime: validated.mimeType,
+        bytesCount: bytes.length,
+        sha256: validated.sha256,
+        bytes,
+      });
+      totalIncoming += bytes.length;
+    }
+
+    if (linkCandidates.length === 0 && driveCandidates.length === 0 && payload.texts.length > 0) {
+      const text = payload.texts.map((t) => `${t.label}\n${t.text}`).join('\n\n');
+      const bytes = new TextEncoder().encode(text);
+      preparedItems.push({
+        role: 'primary',
+        slotId: 'primary',
+        slotHeading: null,
+        itemKey: 'abstract',
+        filename: 'abstract.txt',
+        extension: '.txt',
+        mime: TEXT_MIME,
+        bytesCount: bytes.length,
+        sha256: await sha256Hex(bytes),
+        bytes,
+      });
+      totalIncoming += bytes.length;
+    }
+
+    let destRouted: Awaited<ReturnType<typeof selectRoutableStorageNode>> | undefined;
+    try {
+      destRouted = await selectRoutableStorageNode(adminClient, totalIncoming);
+    } catch (err) {
+      if (driveCandidates.length === 0) throw err;
+    }
+
+    if (driveCandidates.length > 0) {
+      const sourcePool = await resolveKritiSourceDriveNodes(adminClient);
+      if (destRouted && !sourcePool.some((s) => s.node.id === destRouted!.node.id) && destRouted.node.provider_type === 'google_drive') {
+        sourcePool.unshift({ node: destRouted.node, provider: destRouted.provider });
+      }
+      if (sourcePool.length === 0) {
+        throw new KritiHttpError('No Google Drive node is configured to read KRITI Drive files', 503, 'DRIVE_NOT_CONFIGURED');
+      }
+
+      const kritiRootFolderId = (Deno.env.get('KRITI_DRIVE_FOLDER_ID') ?? '').trim();
+      const thresholds = destRouted?.thresholds ?? (await getStorageThresholds(adminClient));
+
+      for (const candidate of driveCandidates) {
+        const f = candidate.file;
+        let matchedSource:
+          | {
+              entry: { node: StorageNodeRecord; provider: StorageProvider };
+              source: NonNullable<Awaited<ReturnType<NonNullable<StorageProvider['inspectDriveSource']>>>> & {
+                ancestorIds?: string[];
+              };
+            }
+          | null = null;
+
+        for (const entry of sourcePool) {
+          const inspected = entry.provider.inspectDriveSourceDeep
+            ? await entry.provider.inspectDriveSourceDeep(f.drive_file_id as string, 3).catch(() => null)
+            : entry.provider.inspectDriveSource
+              ? await entry.provider.inspectDriveSource(f.drive_file_id as string).catch(() => null)
+              : null;
+          if (inspected) {
+            matchedSource = { entry, source: inspected };
+            break;
+          }
+        }
+
+        if (!matchedSource) {
+          throw new KritiHttpError(`${f.filename} is no longer available on Drive`, 400, 'FILE_UNAVAILABLE');
+        }
+        const { entry, source } = matchedSource;
+        const driveAccepted = Array.from(
+          new Set([
+            ...limits.videoAcceptedExtensions,
+            ...limits.acceptedExtensions,
+            ...(candidate.role === 'extra' ? EXTRA_FALLBACK_EXTENSIONS : []),
+          ]),
+        );
+        const driveMax = Math.max(limits.maxVideoBytes, limits.maxFileBytes);
+        const { mimeType } = checkKritiDriveSource({
+          file: f,
+          meta: source.meta,
+          parentParents: source.parentParents,
+          ancestorIds: 'ancestorIds' in source ? source.ancestorIds : undefined,
+          kritiRootFolderId,
+          acceptedExtensions: driveAccepted,
+          maxBytes: driveMax,
+        });
+
+        const projectedPct =
+          ((entry.node.used_storage_bytes + source.meta.size) / entry.node.capacity_limit_bytes) * 100;
+        if (!destRouted && !(projectedPct < thresholds.stop_threshold_pct)) {
+          throw new KritiHttpError('The KRITI Drive node is full', 503, 'STORAGE_FULL');
+        }
+
+        preparedItems.push({
+          role: candidate.role,
+          slotId: candidate.slotId,
+          slotHeading: candidate.slotHeading,
+          itemKey: f.item_key,
+          filename: f.filename,
+          extension: extractExtensionWithLeadingDot(f.filename, '.bin'),
+          mime: mimeType,
+          bytesCount: source.meta.size,
+          sha256: f.sha256 || '',
+          driveSourceFileId: f.drive_file_id as string,
+          driveSource: entry,
+        });
+        totalIncoming += source.meta.size;
+      }
+    }
+
+    if (preparedItems.length === 0) {
+      throw new KritiHttpError('The submission has no file or text', 400, 'EMPTY_SUBMISSION');
+    }
+
+    // Reorder so 'primary' always comes first for text attachment indexing & submission primary URL
+    preparedItems.sort((a, b) => (a.role === b.role ? 0 : a.role === 'primary' ? -1 : 1));
+    if (!destRouted && preparedItems[0]?.driveSource) {
+      destRouted = {
+        node: preparedItems[0].driveSource.node,
+        provider: preparedItems[0].driveSource.provider,
+        thresholds: await getStorageThresholds(adminClient),
+      };
+    }
+    if (!destRouted) {
+      destRouted = await selectRoutableStorageNode(adminClient, totalIncoming);
+    }
+    const { node, provider, thresholds } = destRouted;
+
+    // 5. Reserve submission row (snapshotting existing row safely before mutating it)
+    if (existing) {
+      existingSnapshot = {
+        status: existing.status,
+        is_locked: existing.is_locked,
+        submission_version: existing.submission_version,
+        title: existing.title,
+        submission_round: existing.submission_round,
+        drive_file_id: existing.drive_file_id,
+        drive_url: existing.drive_url,
+        submitted_at: existing.submitted_at,
+        upload_started_at: null,
+        external_ref: existing.external_ref,
+        external_source: existing.external_source,
+      };
       const { error: upErr } = await adminClient
         .from('submissions')
         .update({
@@ -168,17 +575,18 @@ Deno.serve(async (req) => {
           submission_version: version,
           title: titleFor(payload, blindCode),
           submission_round: payload.round,
+          external_ref: payload.external_ref,
+          external_source: payload.external_source,
           upload_started_at: new Date().toISOString(),
         })
         .eq('id', existing.id);
-      if (upErr) throw new Error(`resubmission failed: ${upErr.message}`);
+      if (upErr) throw new Error(`resubmission reserve failed: ${upErr.message}`);
       reservedSubmissionId = existing.id;
     } else {
-      blindCode = await generateUniqueEventBlindCode(adminClient, event.id);
       const { data: inserted, error: insErr } = await adminClient
         .from('submissions')
         .insert({
-          event_id: event.id,
+          event_id: resolvedEventId,
           participant_id: profileRow.id,
           submission_round: payload.round,
           title: titleFor(payload, blindCode),
@@ -195,142 +603,171 @@ Deno.serve(async (req) => {
       if (insErr || !inserted) throw new Error(`submission insert failed: ${insErr?.message ?? 'no row'}`);
       reservedSubmissionId = inserted.id;
     }
-    if (!reservedSubmissionId) throw new Error('no submission row was reserved');
 
-    // 4. the files: download link files from the sender's short-lived links, validate the bytes, store them.
-    //    Drive videos (drive_file_id) are already in Node A's Drive: they are checked from Drive's metadata and copied
-    //    inside Drive, never downloaded, so a large video never passes through this function.
-    const maxBytes = Number(event.max_file_size_bytes ?? 10 * 1024 * 1024);
-    const accepted = Array.isArray(event.accepted_extensions) && event.accepted_extensions.length
-      ? event.accepted_extensions
-      : ['.pdf'];
-    const stored: { itemKey: string; filename: string; mime: string; bytes: number; sha256: string; result: { objectPathOrFileId: string; bucketOrFolderId: string; previewUrl: string | null; sizeBytes: number }; nodeId: string; structured?: { blocks: unknown[] } }[] = [];
+    const existingNames = await collectSiblingSubmissionNames(
+      adminClient,
+      resolvedEventId,
+      payload.round,
+      reservedSubmissionId,
+    );
 
-    let totalIncoming = 0;
-    const incoming: { itemKey: string; filename: string; mime: string; bytes: Uint8Array; sha256: string }[] = [];
-    const linkFiles = payload.files.filter((f) => !f.drive_file_id);
-    const driveFiles = payload.files.filter((f) => Boolean(f.drive_file_id));
-    for (const f of linkFiles) {
-      const resp = await fetch(f.url as string);
-      if (!resp.ok) throw new KritiHttpError(`Could not download ${f.filename}`, 400, 'FILE_UNAVAILABLE');
-      const bytes = new Uint8Array(await resp.arrayBuffer());
-      const validated = await validateDocumentBytes(
-        bytes,
-        f.filename,
-        resp.headers.get('content-type') ?? f.mime,
-        accepted,
-        maxBytes,
-      );
-      if (f.sha256 && f.sha256 !== validated.sha256) {
-        throw new KritiHttpError(`${f.filename} was altered in transit`, 400, 'CHECKSUM_MISMATCH');
-      }
-      incoming.push({ itemKey: f.item_key, filename: f.filename, mime: validated.mimeType, bytes, sha256: validated.sha256 });
-      totalIncoming += bytes.length;
-    }
+    const eventFolderName = sanitizeStorageSegment(eventName, eventSlug);
+    const stored: Array<{
+      role: 'primary' | 'extra';
+      slotId: string;
+      slotHeading: string | null;
+      itemKey: string;
+      filename: string;
+      extension: string;
+      mime: string;
+      bytes: number;
+      sha256: string;
+      result: { objectPathOrFileId: string; bucketOrFolderId: string; previewUrl: string | null; sizeBytes: number };
+      nodeId: string;
+      structured?: { blocks: unknown[] };
+    }> = [];
 
-    // A text-only submission (our text abstract) becomes a small reader file, so judges still have one stored object.
-    if (incoming.length === 0 && driveFiles.length === 0 && payload.texts.length) {
-      const text = payload.texts.map((t) => `${t.label}\n${t.text}`).join('\n\n');
-      const bytes = new TextEncoder().encode(text);
-      incoming.push({ itemKey: 'abstract', filename: `${blindCode}-abstract.txt`, mime: TEXT_MIME, bytes, sha256: await sha256Hex(bytes) });
-      totalIncoming += bytes.length;
-    }
-    // A Drive video lives on one Drive account, so that whole submission is stored on that node (Node A by default).
-    const checkedDrive: { file: IngestPayload['files'][number]; mimeType: string; size: number }[] = [];
-    let routed: Awaited<ReturnType<typeof selectRoutableStorageNode>>;
-    if (driveFiles.length) {
-      routed = await kritiDriveNode(adminClient);
-      if (!routed.provider.inspectDriveSource || !routed.provider.copyBlindDocumentFromDrive) {
-        throw new KritiHttpError('The KRITI Drive node cannot copy files', 503, 'DRIVE_NOT_CONFIGURED');
-      }
-      const finals = payload.round === 'finals';
-      const videoAccepted: string[] = (finals ? event.finals_accepted_extensions : event.accepted_extensions)?.length
-        ? (finals ? event.finals_accepted_extensions : event.accepted_extensions)
-        : DEFAULT_VIDEO_EXTENSIONS;
-      const videoMax = Number(
-        (finals ? event.finals_video_max_file_size_bytes : event.video_max_file_size_bytes) ?? DEFAULT_VIDEO_MAX_BYTES,
-      );
-      for (const f of driveFiles) {
-        const source = await routed.provider.inspectDriveSource(f.drive_file_id as string);
-        if (!source) throw new KritiHttpError(`${f.filename} is no longer available`, 400, 'FILE_UNAVAILABLE');
-        const { mimeType } = checkKritiDriveSource({
-          file: f,
-          meta: source.meta,
-          parentParents: source.parentParents,
-          kritiRootFolderId: (Deno.env.get('KRITI_DRIVE_FOLDER_ID') ?? '').trim(),
-          acceptedExtensions: videoAccepted,
-          maxBytes: videoMax,
+    for (const item of preparedItems) {
+      const blindFilename = buildSubmissionFilename({
+        title: titleFor(payload, blindCode),
+        delegateName: payload.participant.name,
+        college: payload.participant.college,
+        version,
+        extension: item.extension,
+        blindCode,
+        existingTitles: existingNames,
+      });
+
+      const subfolderName = item.role === 'extra' ? item.slotHeading ?? undefined : undefined;
+      let result: {
+        objectPathOrFileId: string;
+        bucketOrFolderId: string;
+        previewUrl: string | null;
+        sizeBytes: number;
+        mimeType?: string;
+        sha256?: string | null;
+      };
+
+      let storedNode = node;
+      let storedProvider = provider;
+
+      if (item.driveSourceFileId) {
+        const srcEntry = item.driveSource ?? { node, provider };
+        if (srcEntry.node.id === node.id && provider.copyBlindDocumentFromDrive) {
+          const copied = await provider.copyBlindDocumentFromDrive({
+            eventSlug,
+            eventFolderName,
+            submissionRound: payload.round,
+            subfolderName,
+            blindFilename,
+            sourceFileId: item.driveSourceFileId,
+          });
+          copiedDriveFiles.push({ provider, id: copied.objectPathOrFileId });
+          result = copied;
+        } else if (
+          srcEntry.provider.downloadObjectBytes &&
+          item.bytesCount <= CROSS_NODE_DOWNLOAD_MAX_BYTES
+        ) {
+          // Cross-node transfer from standby Node A onto active Node C
+          const downloadedBytes = await srcEntry.provider.downloadObjectBytes(item.driveSourceFileId);
+          const uploaded = await provider.uploadBlindDocument({
+            eventSlug,
+            eventFolderName,
+            submissionRound: payload.round,
+            subfolderName,
+            blindFilename,
+            mimeType: item.mime,
+            bytes: downloadedBytes,
+          });
+          copiedDriveFiles.push({ provider, id: uploaded.objectPathOrFileId });
+          result = uploaded;
+        } else {
+          // Large (>50 MB) video stays inside the source Google account's event folder without Edge download
+          storedNode = srcEntry.node;
+          storedProvider = srcEntry.provider;
+          const copied = await storedProvider.copyBlindDocumentFromDrive!({
+            eventSlug,
+            eventFolderName,
+            submissionRound: payload.round,
+            subfolderName,
+            blindFilename,
+            sourceFileId: item.driveSourceFileId,
+          });
+          copiedDriveFiles.push({ provider: storedProvider, id: copied.objectPathOrFileId });
+          result = copied;
+        }
+      } else {
+        const uploaded = await provider.uploadBlindDocument({
+          eventSlug,
+          eventFolderName,
+          submissionRound: payload.round,
+          subfolderName,
+          blindFilename,
+          mimeType: item.mime,
+          bytes: item.bytes!,
         });
-        checkedDrive.push({ file: f, mimeType, size: source.meta.size });
-        totalIncoming += source.meta.size;
+        copiedDriveFiles.push({ provider, id: uploaded.objectPathOrFileId });
+        result = uploaded;
       }
-      // the router's stop threshold, applied to the pinned node (a full node is retried later, never overfilled)
-      const projectedPct = ((routed.node.used_storage_bytes + totalIncoming) / routed.node.capacity_limit_bytes) * 100;
-      if (!(projectedPct < routed.thresholds.stop_threshold_pct)) {
-        throw new KritiHttpError('The KRITI Drive node is full', 503, 'STORAGE_FULL');
+
+      stored.push({
+        role: item.role,
+        slotId: item.slotId,
+        slotHeading: item.slotHeading,
+        itemKey: item.itemKey,
+        filename: item.filename,
+        extension: item.extension,
+        mime: item.mime,
+        bytes: result.sizeBytes || item.bytesCount,
+        sha256: result.sha256 || item.sha256,
+        result,
+        nodeId: storedNode.id,
+        ...(item.role === 'primary' && payload.texts.length > 0
+          ? { structured: structuredContentFor(payload.texts) }
+          : {}),
+      });
+    }
+
+    // 6. Auto-register any unconfigured KRITI extra upload slots onto events.extra_upload_slots
+    const extraStoredItems = stored.filter((s) => s.role === 'extra');
+    if (extraStoredItems.length > 0) {
+      const merged = mergeKritiExtraSlotsIntoEventConfig({
+        existingSlots: event.extra_upload_slots,
+        existingExtraEnabled: Boolean(event.extra_upload_enabled),
+        existingFinalsExtraEnabled: Boolean(event.extra_upload_finals_enabled),
+        round: payload.round,
+        incomingExtras: extraStoredItems.map((ex) => ({
+          slotId: ex.slotId,
+          heading: ex.slotHeading ?? ex.itemKey,
+          extension: ex.extension,
+          maxBytes: ex.bytes,
+        })),
+      });
+      if (merged.needsUpdate) {
+        await adminClient
+          .from('events')
+          .update({
+            extra_upload_slots: merged.updatedSlots,
+            extra_upload_enabled: merged.extraUploadEnabled,
+            extra_upload_finals_enabled: merged.extraUploadFinalsEnabled,
+          })
+          .eq('id', resolvedEventId);
       }
     }
 
-    if (incoming.length === 0 && checkedDrive.length === 0) {
-      throw new KritiHttpError('The submission has no file or text', 400, 'EMPTY_SUBMISSION');
-    }
+    // 7. Write submission_files & finalize submission
+    await adminClient
+      .from('submission_files')
+      .update({ is_current: false })
+      .eq('submission_id', reservedSubmissionId);
 
-    if (!driveFiles.length) routed = await selectRoutableStorageNode(adminClient, totalIncoming);
-    const { node, provider, thresholds } = routed!;
-    const eventFolderName = event.slug;
-
-    for (const [index, file] of incoming.entries()) {
-      const uploaded = await provider.uploadBlindDocument({
-        eventSlug: event.slug,
-        eventFolderName,
-        submissionRound: payload.round,
-        blindFilename: `${blindCode}-${file.filename}`,
-        mimeType: file.mime,
-        bytes: file.bytes,
-      });
-      stored.push({
-        itemKey: file.itemKey,
-        filename: file.filename,
-        mime: file.mime,
-        bytes: file.bytes.length,
-        sha256: file.sha256,
-        result: uploaded,
-        nodeId: node.id,
-        ...(index === 0 && payload.texts.length ? { structured: structuredContentFor(payload.texts) } : {}),
-      });
-    }
-
-    for (const d of checkedDrive) {
-      const copied = await provider.copyBlindDocumentFromDrive!({
-        eventSlug: event.slug,
-        eventFolderName,
-        submissionRound: payload.round,
-        blindFilename: `${blindCode}-${d.file.filename}`,
-        sourceFileId: d.file.drive_file_id as string,
-      });
-      copiedDriveFiles.push({ provider, id: copied.objectPathOrFileId });
-      stored.push({
-        itemKey: d.file.item_key,
-        filename: d.file.filename,
-        mime: d.mimeType,
-        bytes: copied.sizeBytes || d.size,
-        sha256: copied.sha256 ?? '',
-        result: copied,
-        nodeId: node.id,
-        ...(stored.length === 0 && payload.texts.length ? { structured: structuredContentFor(payload.texts) } : {}),
-      });
-    }
-
-    // 5. rows: one current per slot; older versions stop being current on a resend
-    await adminClient.from('submission_files').update({ is_current: false }).eq('submission_id', reservedSubmissionId);
-    for (const [index, file] of stored.entries()) {
-      const isPrimary = index === 0;
+    for (const file of stored) {
       const { error: fileErr } = await adminClient.from('submission_files').insert({
         submission_id: reservedSubmissionId,
         storage_node_id: file.nodeId,
-        file_slot: isPrimary ? 'primary' : 'extra',
-        file_slot_key: isPrimary ? 'primary' : file.itemKey,
-        slot_heading: isPrimary ? null : file.itemKey,
+        file_slot: file.role,
+        file_slot_key: file.role === 'primary' ? 'primary' : file.slotId,
+        slot_heading: file.role === 'primary' ? null : file.slotHeading,
         submission_version: version,
         bucket_or_folder_id: file.result.bucketOrFolderId,
         object_path_or_file_id: file.result.objectPathOrFileId,
@@ -347,7 +784,7 @@ Deno.serve(async (req) => {
       if (fileErr) throw new Error(`file record failed: ${fileErr.message}`);
     }
 
-    const primary = stored[0];
+    const primary = stored.find((s) => s.role === 'primary') ?? stored[0];
     const { data: finalRow, error: finErr } = await adminClient
       .from('submissions')
       .update({
@@ -366,20 +803,56 @@ Deno.serve(async (req) => {
 
     await recordUploadUsageAndThresholds(adminClient, node, reservedSubmissionId, totalIncoming, thresholds);
 
+    // Move superseded Drive files into <Event Folder>/archive/ only after new version succeeded
+    if (version > 1) {
+      await archiveSupersededSubmissionFiles({
+        adminClient,
+        submissionId: reservedSubmissionId,
+        event: { slug: eventSlug, name: eventName },
+        submissionRound: payload.round,
+        keepFileIds: stored.map((s) => s.result.objectPathOrFileId),
+      }).catch((archErr) =>
+        console.warn('[ingest-submission] archive move warning:', archErr),
+      );
+    }
+
+    const uniqueStoredFolders = new Map<string, string>();
+    for (const s of stored) {
+      if (s.result.bucketOrFolderId) {
+        uniqueStoredFolders.set(`${s.nodeId}::${s.result.bucketOrFolderId}`, s.nodeId);
+      }
+    }
+    for (const [key, folderNodeId] of uniqueStoredFolders.entries()) {
+      const folderId = key.split('::')[1];
+      await syncDriveFolderPermissions(adminClient, {
+        nodeId: folderNodeId,
+        eventId: resolvedEventId,
+        folderId,
+      }).catch((syncErr) =>
+        console.warn('[ingest-submission] folder permission sync warning:', syncErr),
+      );
+    }
+
     await adminClient.from('audit_logs').insert({
       actor_profile_id: null,
       action: 'kriti_ingest',
       entity_type: 'submission',
       entity_id: reservedSubmissionId,
-      event_id: event.id,
+      event_id: resolvedEventId,
       metadata: {
         external_ref: payload.external_ref,
         external_source: payload.external_source,
-        event_key: event.slug,
+        event_key: eventSlug,
         round: payload.round,
         blind_code: blindCode,
         version,
-        files: stored.map((s) => ({ item: s.itemKey, mime: s.mime, bytes: s.bytes })),
+        files: stored.map((s) => ({
+          item: s.itemKey,
+          slot: s.role,
+          slot_id: s.slotId,
+          mime: s.mime,
+          bytes: s.bytes,
+        })),
         text_reader: stored.some((s) => Boolean(s.structured)),
       },
     });
@@ -390,18 +863,44 @@ Deno.serve(async (req) => {
       req,
     );
   } catch (err) {
-    // a copy made for a request that then failed is removed again (the KRITI original is never touched)
-    for (const c of copiedDriveFiles) await c.provider.deleteObject(c.id).catch(() => undefined);
+    // Roll back only artifacts created by this failed attempt; never destroy prior finalized submissions
+    for (const c of copiedDriveFiles) {
+      await c.provider.deleteObject(c.id).catch(() => undefined);
+    }
+
     if (reservedSubmissionId) {
-      // a failure after the row is reserved must not leave a half submission behind
       try {
         const adminClient = getAdminClient();
-        await adminClient.from('submissions').delete().eq('id', reservedSubmissionId).eq('status', 'uploading');
+        if (existingSnapshot) {
+          await adminClient
+            .from('submissions')
+            .update(existingSnapshot)
+            .eq('id', reservedSubmissionId);
+        } else {
+          await adminClient
+            .from('submissions')
+            .delete()
+            .eq('id', reservedSubmissionId)
+            .eq('status', 'uploading');
+        }
       } catch {
-        // best effort; the row stays 'uploading' and is cleaned up like any abandoned upload
+        // best effort recovery
       }
     }
-    if (err instanceof KritiHttpError) return errorResponse(err.message, err.status, err.code, req);
+
+    const code = err instanceof KritiHttpError ? err.code : 'INGEST_FAILED';
+    const message = err instanceof Error ? err.message : 'Ingest failed';
+    await logKritiIngestError({
+      eventId: resolvedEventId,
+      code,
+      message,
+      payload: parsedPayload,
+      rawSummary,
+    });
+
+    if (err instanceof KritiHttpError) {
+      return errorResponse(err.message, err.status, err.code, req);
+    }
     console.error('[ingest-submission] internal error:', err);
     return errorResponse('Ingest failed. Please retry shortly.', 500, 'INGEST_FAILED', req);
   }

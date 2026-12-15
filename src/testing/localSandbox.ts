@@ -2992,5 +2992,107 @@ export const localSandbox = {
       },
     ];
   },
+
+  archiveOldSubmissionVersions() {
+    return { success: true, archivedCount: 0, skippedCount: 0, warnings: [] };
+  },
+
+  getKritiBridgeReadiness() {
+    return {
+      success: true,
+      secrets: {
+        kriti_ingest_secret: true,
+        kriti_drive_folder_id: true,
+        kriti_supabase_url: false,
+        kriti_supabase_key: false,
+        kriti_drive_node_key: 'node_a',
+      },
+      events: state.events.map((ev) => {
+        const evSubs = state.submissions.filter((s) => s.event_id === ev.id);
+        return {
+          id: ev.id,
+          name: ev.name,
+          slug: ev.slug,
+          status: ev.status,
+          round_mode: ev.round_mode,
+          counts: {
+            total: evSubs.length,
+            prelims: evSubs.filter((s) => s.submission_round === 'prelims').length,
+            finals: evSubs.filter((s) => s.submission_round === 'finals').length,
+            uploading: 0,
+            recoverableUploading: 0,
+            kriti: 0,
+          },
+        };
+      }),
+      missing_delegate_registrations: state.registrations
+        .filter((reg) => !state.submissions.some((s) => s.event_id === reg.event_id && s.participant_id === reg.profile_id))
+        .map((reg) => {
+          const ev = state.events.find((e) => e.id === reg.event_id);
+          const p = state.profiles.find((pr) => pr.id === reg.profile_id);
+          return {
+            event_id: reg.event_id,
+            event_name: ev?.name ?? 'Event',
+            event_slug: ev?.slug ?? 'event',
+            profile_id: reg.profile_id,
+            full_name: p?.full_name ?? 'Delegate',
+            email: p?.email ?? 'delegate@example.com',
+            college: p?.college ?? null,
+            registration_source: reg.registration_source ?? 'import',
+            team_name: reg.team_name ?? null,
+          };
+        }),
+      recent_logs: [],
+    };
+  },
+
+  recoverMissingSubmission(params: { event_id: string; participant_email: string }) {
+    return {
+      success: true,
+      submission_id: `sub-recovered-${Date.now()}`,
+      blind_code: 'R7K2P',
+      node_key: 'node_c',
+      event_id: params.event_id,
+      email: params.participant_email,
+    };
+  },
+
+  recoverStuckSubmissions(_eventId?: string) {
+    return { success: true, recovered_count: 0, skipped_empty_count: 0 };
+  },
+
+  scanKritiDriveInbox() {
+    return {
+      success: true,
+      configured: true,
+      node_key: 'node_a',
+      folder_id: '1DemoDriveFolderNodeA',
+      total_files: state.submissions.length,
+      tracked_count: state.submissions.length,
+      untracked_files: [],
+    };
+  },
+
+  reconcileKritiRecords(params: { dry_run?: boolean; rows?: Array<Record<string, unknown>> }) {
+    const count = Array.isArray(params.rows) ? params.rows.length : 0;
+    return {
+      success: true,
+      dry_run: params.dry_run !== false,
+      total: count,
+      summary: {
+        synced: count,
+        missing: 0,
+        partial_missing_extras: 0,
+        stuck_uploading: 0,
+        event_unmatched: 0,
+        invalid_source_row: 0,
+      },
+      items: [],
+      attempted: 0,
+      succeeded: 0,
+      failed: 0,
+      results: [],
+    };
+  },
 };
 

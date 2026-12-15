@@ -1,5 +1,14 @@
 import { isLocalSandboxActive, localSandbox } from '../testing/localSandbox';
-import { DriveFolderPermissionSyncResponse, StorageOverviewResponse } from '../types/api';
+import {
+  AdminRecoverSubmissionResponse,
+  ArchiveSweepResponse,
+  DriveFolderPermissionSyncResponse,
+  KritiBridgeReadinessResponse,
+  KritiDriveInboxScanResponse,
+  KritiReconcileResponse,
+  RecoverStuckSubmissionsResponse,
+  StorageOverviewResponse,
+} from '../types/api';
 import { invokeEdgeFunction } from './supabaseClient';
 
 export async function fetchStorageOverview(): Promise<StorageOverviewResponse> {
@@ -125,5 +134,99 @@ export async function syncDriveFolderPermissions(
     action: 'sync_folder_permissions',
     node_id: nodeId,
   });
+}
+
+export async function archiveOldSubmissionVersions(eventId?: string): Promise<ArchiveSweepResponse> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.archiveOldSubmissionVersions();
+  }
+  return await invokeEdgeFunction<ArchiveSweepResponse>('storage-admin', {
+    action: 'archive_old_submission_versions',
+    event_id: eventId,
+  });
+}
+
+export async function fetchKritiBridgeReadiness(): Promise<KritiBridgeReadinessResponse> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.getKritiBridgeReadiness();
+  }
+  return await invokeEdgeFunction<KritiBridgeReadinessResponse>('storage-admin', {
+    action: 'kriti_bridge_readiness',
+  });
+}
+
+export async function recoverStuckSubmissions(
+  eventId?: string,
+): Promise<RecoverStuckSubmissionsResponse> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.recoverStuckSubmissions(eventId);
+  }
+  return await invokeEdgeFunction<RecoverStuckSubmissionsResponse>('storage-admin', {
+    action: 'recover_stuck_submissions',
+    event_id: eventId,
+  });
+}
+
+export async function scanKritiDriveInbox(): Promise<KritiDriveInboxScanResponse> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.scanKritiDriveInbox();
+  }
+  return await invokeEdgeFunction<KritiDriveInboxScanResponse>('storage-admin', {
+    action: 'scan_kriti_drive_inbox',
+  });
+}
+
+export async function reconcileKritiRecords(params: {
+  dry_run?: boolean;
+  rows?: Array<Record<string, unknown>>;
+  table?: string;
+  bucket?: string;
+  event_override?: string;
+  round_override?: 'prelims' | 'finals';
+  include_partial?: boolean;
+}): Promise<KritiReconcileResponse> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.reconcileKritiRecords(params);
+  }
+  return await invokeEdgeFunction<KritiReconcileResponse>('storage-admin', {
+    action: 'reconcile_kriti_records',
+    ...params,
+  });
+}
+
+export async function attachDriveInboxFile(params: {
+  event_id: string;
+  round?: 'prelims' | 'finals';
+  participant_email: string;
+  participant_name: string;
+  college?: string;
+  title?: string;
+  drive_file_id: string;
+  source_node_id?: string;
+  filename?: string;
+  mime_type?: string;
+}): Promise<AdminRecoverSubmissionResponse> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.recoverMissingSubmission(params);
+  }
+  return await invokeEdgeFunction<AdminRecoverSubmissionResponse>('storage-admin', {
+    action: 'attach_drive_inbox_file',
+    ...params,
+  });
+}
+
+export async function adminUploadMissingSubmission(
+  formData: FormData,
+): Promise<AdminRecoverSubmissionResponse> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.recoverMissingSubmission({
+      event_id: String(formData.get('event_id') ?? ''),
+      participant_email: String(formData.get('participant_email') ?? ''),
+    });
+  }
+  if (!formData.has('action')) {
+    formData.set('action', 'admin_upload_missing_submission');
+  }
+  return await invokeEdgeFunction<AdminRecoverSubmissionResponse>('storage-admin', formData);
 }
 

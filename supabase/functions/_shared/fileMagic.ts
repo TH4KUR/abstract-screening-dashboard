@@ -61,6 +61,59 @@ const VIDEO_CANONICAL_MIME: Record<string, string> = {
   '.m4v': 'video/x-m4v',
 };
 
+const DOCUMENT_ALLOWED_MIMES: Record<string, string[]> = {
+  '.doc': ['application/msword', 'application/vnd.ms-word', 'application/octet-stream', 'binary/octet-stream', ''],
+  '.docx': [
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/zip',
+    'application/octet-stream',
+    'binary/octet-stream',
+    '',
+  ],
+  '.ppt': [
+    'application/vnd.ms-powerpoint',
+    'application/mspowerpoint',
+    'application/powerpoint',
+    'application/octet-stream',
+    'binary/octet-stream',
+    '',
+  ],
+  '.pptx': [
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'application/zip',
+    'application/octet-stream',
+    'binary/octet-stream',
+    '',
+  ],
+  '.pdf': ['application/pdf', 'application/octet-stream', 'binary/octet-stream', ''],
+  '.jpg': ['image/jpeg', 'image/jpg', 'image/pjpeg', 'application/octet-stream', 'binary/octet-stream', ''],
+  '.jpeg': ['image/jpeg', 'image/jpg', 'image/pjpeg', 'application/octet-stream', 'binary/octet-stream', ''],
+  '.png': ['image/png', 'application/octet-stream', 'binary/octet-stream', ''],
+  '.webp': ['image/webp', 'application/octet-stream', 'binary/octet-stream', ''],
+};
+
+const DOCUMENT_CANONICAL_MIME: Record<string, string> = {
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.pdf': 'application/pdf',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+};
+
+export const DEFAULT_VIDEO_EXTENSIONS = ['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v'];
+
+function normalizeMime(rawMime: string): string {
+  return String(rawMime ?? '')
+    .toLowerCase()
+    .trim()
+    .split(';')[0]
+    .trim();
+}
+
 export function resolveVideoUploadSpec(
   originalFilename: string,
   declaredMime: string,
@@ -79,10 +132,11 @@ export function resolveVideoUploadSpec(
   if (!normalizedAccepted.includes(ext)) {
     throw new Error(`Video format ${ext} is not accepted for this event.`);
   }
-  const normalizedMime = declaredMime.toLowerCase().trim();
+  const normalizedMime = normalizeMime(declaredMime);
   if (
     normalizedMime &&
     normalizedMime !== 'application/octet-stream' &&
+    normalizedMime !== 'binary/octet-stream' &&
     !normalizedMime.startsWith('video/')
   ) {
     throw new Error(`Unexpected MIME type "${declaredMime}" for ${ext} video.`);
@@ -90,6 +144,39 @@ export function resolveVideoUploadSpec(
   return {
     extension: ext,
     mimeType: VIDEO_CANONICAL_MIME[ext],
+  };
+}
+
+/** Resolve either a video or document/poster/image format hosted on Google Drive by extension and Drive MIME. */
+export function resolveDriveItemSpec(
+  originalFilename: string,
+  declaredMime: string,
+  acceptedExtensions: string[],
+): { extension: SupportedDocumentExtension; mimeType: string; isVideo: boolean } {
+  const ext = resolveExtension(originalFilename);
+  if (!ext) {
+    throw new Error('Unsupported file extension for Drive file.');
+  }
+  if (VIDEO_CANONICAL_MIME[ext]) {
+    const spec = resolveVideoUploadSpec(originalFilename, declaredMime, acceptedExtensions);
+    return { ...spec, isVideo: true };
+  }
+  const normalizedAccepted = acceptedExtensions.map((e) => {
+    const clean = e.toLowerCase().trim();
+    return clean.startsWith('.') ? clean : `.${clean}`;
+  });
+  if (!normalizedAccepted.includes(ext)) {
+    throw new Error(`Extension ${ext} is not accepted for this event.`);
+  }
+  const allowedMimes = DOCUMENT_ALLOWED_MIMES[ext];
+  if (!allowedMimes) {
+    throw new Error(`Unsupported format ${ext} for Drive copy.`);
+  }
+  assertAllowedMime(declaredMime, allowedMimes, ext);
+  return {
+    extension: ext,
+    mimeType: DOCUMENT_CANONICAL_MIME[ext],
+    isVideo: false,
   };
 }
 
@@ -123,8 +210,12 @@ function resolveExtension(filename: string): SupportedDocumentExtension | null {
 }
 
 function assertAllowedMime(declaredMime: string, allowed: string[], ext: string): void {
-  const normalized = declaredMime.toLowerCase().trim();
-  if (!allowed.includes(normalized)) {
+  const normalized = normalizeMime(declaredMime);
+  if (
+    !allowed.includes(normalized) &&
+    normalized !== 'application/octet-stream' &&
+    normalized !== 'binary/octet-stream'
+  ) {
     throw new Error(`Unexpected MIME type "${declaredMime}" for ${ext} file.`);
   }
 }

@@ -45,12 +45,14 @@ export async function verifyHmac(
   nowMs: number = Date.now(),
 ): Promise<HmacResult> {
   if (!secret) return { ok: false, code: 'INGEST_NOT_CONFIGURED' };
-  if (!timestamp || !signature) return { ok: false, code: 'MISSING_SIGNATURE' };
-  const seconds = Number(timestamp);
+  const cleanTs = (timestamp ?? '').trim();
+  const cleanSig = (signature ?? '').trim().replace(/^sha256=/i, '').toLowerCase();
+  if (!cleanTs || !cleanSig) return { ok: false, code: 'MISSING_SIGNATURE' };
+  const seconds = Number(cleanTs);
   if (!Number.isFinite(seconds)) return { ok: false, code: 'BAD_SIGNATURE' };
   if (Math.abs(nowMs / 1000 - seconds) > MAX_SKEW_SECONDS) return { ok: false, code: 'STALE_SIGNATURE' };
-  const expected = await signHmac(secret, timestamp, rawBody);
-  if (!timingSafeEqual(expected, signature.toLowerCase())) return { ok: false, code: 'BAD_SIGNATURE' };
+  const expected = await signHmac(secret, cleanTs, rawBody);
+  if (!timingSafeEqual(expected, cleanSig)) return { ok: false, code: 'BAD_SIGNATURE' };
   return { ok: true };
 }
 

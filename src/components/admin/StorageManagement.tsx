@@ -495,7 +495,14 @@ export function StorageManagement() {
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                               <span>OAuth Client: {ready.oauthClientConfigured ? '✓ Ready' : '✗ Missing'}</span>
                               <span>Refresh Token: {ready.refreshTokenConfigured ? '✓ Ready' : '✗ Missing'}</span>
-                              <span>Folder ID: {ready.folderEnvConfigured ? '✓ Ready' : '✗ Missing'}</span>
+                              <span>
+                                Folder ID: {ready.folderEnvConfigured ? '✓ Ready' : '✗ Missing'}
+                              </span>
+                              {ready.folderEnvMismatch && (
+                                <span style={{ color: 'var(--warning)' }}>
+                                  Note: DB folder overrides old env secret
+                                </span>
+                              )}
                             </div>
                           ) : (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>

@@ -1,3 +1,4 @@
+import { collectSiblingSubmissionNames } from '../_shared/archiveOldVersions.ts';
 import { HttpError, requireAuthorisedProfile } from '../_shared/auth.ts';
 import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
 import { syncDriveFolderPermissions } from '../_shared/drive/DriveFolderPermissions.ts';
@@ -112,14 +113,12 @@ Deno.serve(async (req) => {
     );
     usedNode = node;
 
-    const { data: siblingTitleRows } = await adminClient
-      .from('submissions')
-      .select('id, title')
-      .eq('event_id', sub.event_id)
-      .eq('submission_round', sub.submission_round)
-      .neq('id', sub.id);
-
-    const existingTitles = (siblingTitleRows ?? []).map((r: { title: string }) => r.title);
+    const existingTitles = await collectSiblingSubmissionNames(
+      adminClient,
+      sub.event_id,
+      sub.submission_round,
+      sub.id,
+    );
     const eventFolderName = sanitizeStorageSegment(event.name, event.slug);
 
     const uploadedResults = await uploadValidatedExtraFiles({
@@ -128,6 +127,8 @@ Deno.serve(async (req) => {
       eventFolderName,
       submissionRound: sub.submission_round,
       abstractTitle: sub.title,
+      delegateName: profile.full_name,
+      college: profile.college,
       nextVersion: Number(sub.submission_version || 1),
       blindCode: sub.blind_code || sub.id.slice(0, 5).toUpperCase(),
       existingTitles,

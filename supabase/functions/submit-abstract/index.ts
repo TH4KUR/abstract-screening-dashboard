@@ -1,3 +1,7 @@
+import {
+  archiveSupersededSubmissionFiles,
+  collectSiblingSubmissionNames,
+} from '../_shared/archiveOldVersions.ts';
 import { HttpError, requireAuthorisedProfile } from '../_shared/auth.ts';
 import { generateUniqueEventBlindCode } from '../_shared/blindCode.ts';
 import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
@@ -242,18 +246,18 @@ Deno.serve(async (req) => {
     );
     usedNode = node;
 
-    // Check existing titles in this event round so duplicate titles stay distinguishable
-    const { data: siblingTitleRows } = await adminClient
-      .from('submissions')
-      .select('id, title')
-      .eq('event_id', eventId)
-      .eq('submission_round', submissionRound)
-      .neq('id', reservedSubmissionId);
-
-    const existingTitles = (siblingTitleRows ?? []).map((r: { title: string }) => r.title);
+    // Check existing names in this event round so duplicate filenames stay distinguishable
+    const existingTitles = await collectSiblingSubmissionNames(
+      adminClient,
+      eventId,
+      submissionRound,
+      reservedSubmissionId,
+    );
     const eventFolderName = sanitizeStorageSegment(event.name, event.slug);
     const titleFilename = buildSubmissionFilename({
       title: abstractTitle,
+      delegateName: profile.full_name,
+      college: profile.college,
       version: nextVersion,
       extension: validated.extension,
       blindCode,
@@ -276,6 +280,8 @@ Deno.serve(async (req) => {
       eventFolderName,
       submissionRound,
       abstractTitle,
+      delegateName: profile.full_name,
+      college: profile.college,
       nextVersion,
       blindCode,
       existingTitles,
@@ -476,6 +482,21 @@ Deno.serve(async (req) => {
       totalUploadedBytes,
       thresholds,
     );
+
+    if (nextVersion > 1) {
+      await archiveSupersededSubmissionFiles({
+        adminClient,
+        submissionId: reservedSubmissionId,
+        event: { slug: event.slug, name: event.name },
+        submissionRound,
+        keepFileIds: [
+          uploaded.objectPathOrFileId,
+          ...extraUploadedResults.map((r) => r.uploaded.objectPathOrFileId),
+        ],
+      }).catch((archErr) =>
+        console.warn('[submit-abstract] archive move warning:', archErr),
+      );
+    }
 
     if (node.provider_type === 'google_drive') {
       const folderIdsToSync = Array.from(
