@@ -734,7 +734,6 @@ Deno.serve(async (req) => {
       const merged = mergeKritiExtraSlotsIntoEventConfig({
         existingSlots: event.extra_upload_slots,
         existingExtraEnabled: Boolean(event.extra_upload_enabled),
-        existingFinalsExtraEnabled: Boolean(event.extra_upload_finals_enabled),
         round: payload.round,
         incomingExtras: extraStoredItems.map((ex) => ({
           slotId: ex.slotId,
@@ -749,7 +748,6 @@ Deno.serve(async (req) => {
           .update({
             extra_upload_slots: merged.updatedSlots,
             extra_upload_enabled: merged.extraUploadEnabled,
-            extra_upload_finals_enabled: merged.extraUploadFinalsEnabled,
           })
           .eq('id', resolvedEventId);
       }
@@ -774,7 +772,7 @@ Deno.serve(async (req) => {
         drive_preview_url: file.result.previewUrl,
         original_filename: file.filename,
         mime_type: file.mime,
-        file_size_bytes: file.result.sizeBytes,
+        file_size_bytes: Math.max(1, file.result.sizeBytes),
         sha256_checksum: file.sha256,
         structured_content: file.structured ?? null,
         structured_status: file.structured ? 'ready' : 'not_applicable',

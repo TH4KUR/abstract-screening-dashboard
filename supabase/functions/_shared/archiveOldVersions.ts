@@ -54,7 +54,6 @@ interface ArchivableFileRow {
   id: string;
   submission_id: string;
   storage_node_id: string | null;
-  storage_provider: string;
   object_path_or_file_id: string | null;
   bucket_or_folder_id: string | null;
 }
@@ -74,10 +73,9 @@ export async function archiveSupersededSubmissionFiles(params: {
   const db = params.adminClient as AdminQueryLike;
   const { data: rows, error } = await db
     .from('submission_files')
-    .select('id, submission_id, storage_node_id, storage_provider, object_path_or_file_id, bucket_or_folder_id')
+    .select('id, submission_id, storage_node_id, object_path_or_file_id, bucket_or_folder_id')
     .eq('submission_id', params.submissionId)
-    .eq('is_current', false)
-    .eq('storage_provider', 'google_drive');
+    .eq('is_current', false);
 
   if (error) {
     return {
@@ -118,9 +116,8 @@ export async function sweepAllSupersededDriveFiles(
   const db = adminClient as AdminQueryLike;
   const { data: rows, error: fileErr } = await db
     .from('submission_files')
-    .select('id, submission_id, storage_node_id, storage_provider, object_path_or_file_id, bucket_or_folder_id')
+    .select('id, submission_id, storage_node_id, object_path_or_file_id, bucket_or_folder_id')
     .eq('is_current', false)
-    .eq('storage_provider', 'google_drive')
     .not('object_path_or_file_id', 'is', null);
 
   if (fileErr) {

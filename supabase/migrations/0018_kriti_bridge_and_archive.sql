@@ -27,11 +27,10 @@ DECLARE
   slot_key_clean text;
   slot_heading_clean text;
   is_sensitive boolean;
-  has_prelims boolean;
-  has_finals boolean;
+  has_extra_enabled boolean;
   default_exts jsonb := '[".doc",".docx",".ppt",".pptx",".pdf",".jpg",".jpeg",".png",".webp",".mp4",".mov",".webm",".mkv",".avi",".m4v"]'::jsonb;
 BEGIN
-  FOR ev_rec IN SELECT id, extra_upload_slots, extra_upload_enabled, extra_upload_finals_enabled FROM public.events LOOP
+  FOR ev_rec IN SELECT id, extra_upload_slots, extra_upload_enabled FROM public.events LOOP
     new_slots := COALESCE(ev_rec.extra_upload_slots, '[]'::jsonb);
     IF jsonb_typeof(new_slots) <> 'array' THEN
       new_slots := '[]'::jsonb;
@@ -42,15 +41,12 @@ BEGIN
     FROM jsonb_array_elements(new_slots) AS elem
     WHERE elem->>'id' IS NOT NULL;
 
-    has_prelims := COALESCE(ev_rec.extra_upload_enabled, false);
-    has_finals := COALESCE(ev_rec.extra_upload_finals_enabled, false);
+    has_extra_enabled := COALESCE(ev_rec.extra_upload_enabled, false);
 
     FOR extra_rec IN
       SELECT DISTINCT
         COALESCE(NULLIF(trim(sf.file_slot_key), ''), 'extra_file') AS raw_key,
-        MAX(NULLIF(trim(sf.slot_heading), '')) AS raw_heading,
-        bool_or(s.submission_round = 'prelims') AS in_prelims,
-        bool_or(s.submission_round = 'finals') AS in_finals
+        MAX(NULLIF(trim(sf.slot_heading), '')) AS raw_heading
       FROM public.submission_files sf
       JOIN public.submissions s ON s.id = sf.submission_id
       WHERE s.event_id = ev_rec.id
@@ -69,8 +65,7 @@ BEGIN
         initcap(replace(replace(slot_key_clean, '_', ' '), '-', ' '))
       );
 
-      IF extra_rec.in_prelims THEN has_prelims := true; END IF;
-      IF extra_rec.in_finals THEN has_finals := true; END IF;
+      has_extra_enabled := true;
 
       IF NOT (lower(slot_key_clean) = ANY(existing_ids)) THEN
         is_sensitive := public.is_sensitive_extra_slot(slot_key_clean, slot_heading_clean);
@@ -92,13 +87,11 @@ BEGIN
     END LOOP;
 
     IF new_slots IS DISTINCT FROM COALESCE(ev_rec.extra_upload_slots, '[]'::jsonb)
-       OR has_prelims IS DISTINCT FROM COALESCE(ev_rec.extra_upload_enabled, false)
-       OR has_finals IS DISTINCT FROM COALESCE(ev_rec.extra_upload_finals_enabled, false) THEN
+       OR has_extra_enabled IS DISTINCT FROM COALESCE(ev_rec.extra_upload_enabled, false) THEN
       UPDATE public.events
       SET
         extra_upload_slots = new_slots,
-        extra_upload_enabled = has_prelims,
-        extra_upload_finals_enabled = has_finals
+        extra_upload_enabled = has_extra_enabled
       WHERE id = ev_rec.id;
     END IF;
   END LOOP;

@@ -151,7 +151,6 @@ describe('KRITI Bridge Hardening & Reconciliation Utilities', () => {
     const merged = mergeKritiExtraSlotsIntoEventConfig({
       existingSlots: [],
       existingExtraEnabled: false,
-      existingFinalsExtraEnabled: false,
       round: 'prelims',
       incomingExtras: [
         { slotId: 'attestation', heading: 'Attestation', extension: '.pdf' },

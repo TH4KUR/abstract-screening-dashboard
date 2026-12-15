@@ -106,7 +106,6 @@ export function isSensitiveComplianceSlot(rawKeyOrHeading: string): boolean {
 export function mergeKritiExtraSlotsIntoEventConfig(params: {
   existingSlots: unknown;
   existingExtraEnabled: boolean;
-  existingFinalsExtraEnabled: boolean;
   round: 'prelims' | 'finals';
   incomingExtras: Array<{
     slotId: string;
@@ -119,7 +118,6 @@ export function mergeKritiExtraSlotsIntoEventConfig(params: {
   addedKeys: string[];
   needsUpdate: boolean;
   extraUploadEnabled: boolean;
-  extraUploadFinalsEnabled: boolean;
 } {
   const existing = resolveServerExtraUploadSlots({
     extra_upload_slots: params.existingSlots,
@@ -130,7 +128,6 @@ export function mergeKritiExtraSlotsIntoEventConfig(params: {
   const addedKeys: string[] = [];
   let needsUpdate = false;
   let extraUploadEnabled = params.existingExtraEnabled;
-  let extraUploadFinalsEnabled = params.existingFinalsExtraEnabled;
 
   for (const extra of params.incomingExtras) {
     const cleanId = normalizeExtraSlotId(extra.slotId);
@@ -176,19 +173,9 @@ export function mergeKritiExtraSlotsIntoEventConfig(params: {
     }
   }
 
-  if (params.incomingExtras.length > 0) {
-    if (params.round === 'finals' && !extraUploadFinalsEnabled) {
-      extraUploadFinalsEnabled = true;
-      needsUpdate = true;
-    }
-    if (params.round === 'prelims' && !extraUploadEnabled) {
-      extraUploadEnabled = true;
-      needsUpdate = true;
-    }
-    if (!extraUploadEnabled) {
-      extraUploadEnabled = true;
-      needsUpdate = true;
-    }
+  if (params.incomingExtras.length > 0 && !extraUploadEnabled) {
+    extraUploadEnabled = true;
+    needsUpdate = true;
   }
 
   return {
@@ -196,7 +183,6 @@ export function mergeKritiExtraSlotsIntoEventConfig(params: {
     addedKeys,
     needsUpdate,
     extraUploadEnabled,
-    extraUploadFinalsEnabled,
   };
 }
 

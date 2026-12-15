@@ -60,7 +60,7 @@ export async function syncDriveFolderPermissions(
     db.from('storage_nodes').select('id, node_key, node_name, provider_type, bucket_or_folder_id, is_active'),
     db.from('submission_files').select('storage_node_id, submission_id, bucket_or_folder_id, is_current'),
     db.from('submissions').select('id, event_id, status'),
-    db.from('events').select('id, name, slug, round_mode, is_active'),
+    db.from('events').select('id, name, slug, round_mode, status'),
   ]);
 
   if (profilesRes.error) throw new Error(profilesRes.error.message);
@@ -179,7 +179,8 @@ export async function syncDriveFolderPermissions(
     if (node.is_active && !options.folderId && eventRows.length > 0) {
       for (const ev of eventRows) {
         const evId = String(ev.id ?? '');
-        if (!evId || !ev.is_active) continue;
+        const evActive = ev.status !== undefined ? ev.status === 'active' : Boolean(ev.is_active);
+        if (!evId || !evActive) continue;
         if (options.eventId && options.eventId !== evId) continue;
         if ((teamHeadEmailsByEvent.get(evId)?.size ?? 0) === 0) continue;
 

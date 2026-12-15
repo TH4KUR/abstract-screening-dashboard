@@ -188,7 +188,7 @@ describe('Section 57 — Drive Access, Archive Subfolders, Delegate-College Nami
         },
       ],
       events: [
-        { id: 'ev-1', name: 'KRITI_2027_NAME', slug: 'kriti-2027', round_mode: 'prelims_and_finals', is_active: true },
+        { id: 'ev-1', name: 'KRITI_2027_NAME', slug: 'kriti-2027', round_mode: 'prelims_and_finals', status: 'active' },
       ],
       submissions: [],
       submission_files: [],
@@ -240,20 +240,17 @@ describe('Section 57 — Drive Access, Archive Subfolders, Delegate-College Nami
           return {
             select: () => ({
               eq: () => ({
-                eq: () => ({
-                  eq: async () => ({
-                    data: [
-                      {
-                        id: 'sf-old-1',
-                        submission_id: 'sub-1',
-                        storage_node_id: 'node-a',
-                        storage_provider: 'google_drive',
-                        object_path_or_file_id: 'OLD_DRIVE_FILE_1',
-                        bucket_or_folder_id: 'MAIN_EVENT_FOLDER',
-                      },
-                    ],
-                    error: null,
-                  }),
+                eq: async () => ({
+                  data: [
+                    {
+                      id: 'sf-old-1',
+                      submission_id: 'sub-1',
+                      storage_node_id: 'node-a',
+                      object_path_or_file_id: 'OLD_DRIVE_FILE_1',
+                      bucket_or_folder_id: 'MAIN_EVENT_FOLDER',
+                    },
+                  ],
+                  error: null,
                 }),
               }),
             }),
