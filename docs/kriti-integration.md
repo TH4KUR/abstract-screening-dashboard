@@ -78,7 +78,7 @@ types and sizes, Drive metadata, storage room) and the row is reserved as `uploa
 checking their bytes, copying into Drive, archiving the old version and finalising run in the background
 (`EdgeRuntime.waitUntil`). A failure there rolls back like a failed request (copies deleted, the previous version
 restored or the new row removed) and is logged as `kriti_ingest_error` in `audit_logs`. A resend of the same
-`external_ref` while that runs gets `409 IN_PROGRESS`; an `uploading` row older than 5 minutes is taken over by the
+`external_ref` while that runs gets `409 IN_PROGRESS`; an `uploading` row older than 10 minutes is taken over by the
 next resend. Withdrawals stay synchronous (`200`).
 
 ## `POST /functions/v1/export-results`

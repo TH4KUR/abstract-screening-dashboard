@@ -43,7 +43,8 @@ import {
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void } | undefined;
 
 const TEXT_MIME = 'text/plain';
-const STALE_UPLOADING_AGE_MS = 5 * 60 * 1000;
+// longer than an Edge Function can run (400 s wall clock), so a live import is never taken over by a resend
+const STALE_UPLOADING_AGE_MS = 10 * 60 * 1000;
 const CROSS_NODE_DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024;
 const EXTRA_FALLBACK_EXTENSIONS = [
   '.pdf',
